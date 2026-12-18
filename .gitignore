@@ -1,0 +1,5 @@
+/target
+/site
+/shots-*
+*.log
+.DS_Store

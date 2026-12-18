@@ -1,0 +1,208 @@
+# Korona — Game Specification (v0.1.0 Preview)
+
+## 1. Concept & Aesthetic
+**Korona** is a browser adaptation of the classic Finnish wooden disc table game (also called Corona or Koroona), built in Rust + WebAssembly (macroquad 0.4.16) for Newborg Game Labs.
+
+### Visual Identity — Retro 1970s Finnish Board Game Box
+- **Board & Materials**: Warm varnished Finnish birch plywood playfield (`#e4c389` / `#d6ae6c` with subtle procedural wood grain lines), raised honey-varnished birch perimeter rails (`#b57f3d` / `#8e5c24`) with rounded corner pockets (dark felt/wood recessed boxes `#26180f`), crisp black/dark-umber inked board markings (centre circle, centre dot, four baselines with end-crosses / ristikko, midpoint ticks on each rail).
+- **Pieces (Nappulat)**: Turned wooden discs with a visible centre hole (torus/annulus look in 3D: cylinder + top bevel + darker centre hole).
+  - 2-player: Classic **Vermilion Red** (`#c62828`) vs **Ink Black** (`#212121`, with warm specular rim so it reads clearly in dark mode).
+  - 4-player Partners (opposite seats share colour): Red (North+South) vs Black (East+West).
+  - 4-player Free-for-All (FFA): Red (South), Black (North), Ochre/Mustard Gold (`#c98a18`, West), Pine Green (`#236b43`, East) — classic 1970s Finnish lacquer palette.
+  - **Molo (Striker / Plutsi)**: Larger turned natural birch/ivory disc (`#f2e5c6`) with a darker wooden ring and centre hole so the baseline shows through its hole.
+  - **Cue Stick (Maila)**: Tapered varnished birch cue stick shown behind the molo when aiming/pulling back, animated on strike.
+- **Period Typography & Colours**: Warm cream / paper card accents, bold retro geometric display titles, crisp readable OFL UI font (`src/fonts/ui-regular.ttf`), dark-mode and light-mode support for the table room backdrop and HUD chrome.
+- **Brand rule**: Do NOT use or copy the "Jukka" brand name or logo anywhere.
+
+### Page Chrome & Licensing
+- **Yearly Labs theme** in `web/index.html` (matching Saaristo's CSS custom properties, light/dark `prefers-color-scheme`, safe-area insets, loading card with `Preview` pill and `v__VERSION__ · __SHA__` badge).
+- **Proprietary license** (`LICENSE`), labelled **Preview**.
+- **WASM budget**: `korona.wasm` gzipped <= 266,240 bytes (260 KiB).
+
+---
+
+## 2. Physical Dimensions & Coordinate System
+All physics run in a 2D top-down plane in **metres** (origin `(0, 0)` at board centre, `+X` = East/Right, `+Y` = North/Far when South shoots), then rendered in 3D tilted perspective via macroquad 3D (`Camera3D`).
+
+- **Outer board**: `0.9144 m × 0.9144 m` (3 ft × 3 ft).
+- **Play area (inner rail-to-rail)**: `0.880 m × 0.880 m` (half-extent `H = 0.440 m`).
+- **Rails**: `0.0172 m` thick, `0.020 m` (20 mm) high above the play surface.
+- **Corner pockets**: 4 corner openings, diameter `0.085 m` (radius `R_POCKET = 0.0425 m`), centred at `(±(H - 0.022), ±(H - 0.022))` so corner-angled shots drop cleanly into the recessed pocket boxes.
+- **Pieces (Nappulat)**: diameter `0.030 m` (`R_DISC = 0.015 m`), height `0.012 m` (12 mm), centre hole diameter `0.008 m`.
+- **Molo (Striker)**: diameter `0.045 m` (`R_MOLO = 0.0225 m`), height `0.015 m` (15 mm), centre hole diameter `0.010 m`.
+- **Cue stick (Maila)**: `0.98 m` length (within 92–110 cm), tapered from `0.014 m` butt to `0.007 m` tip.
+- **Board markings**:
+  - **Centre circle**: radius `0.110 m` with a centre dot.
+  - **Baselines (Lyöntiviivat)**: 4 lines parallel to each rail, inset `0.125 m` from the inner rail edge (i.e. at `±0.315 m`), spanning from `-0.255 m` to `+0.255 m` with perpendicular end-crosses (ristikko) at both ends.
+  - **Rail midpoint marks**: small tick at `0.0` on all 4 rails.
+
+---
+
+## 3. Physics Model (2D Disc Physics, Tuned & Documented)
+Fixed timestep simulation (`DT = 1.0 / 240.0` s, sub-stepped up to 8 steps per frame) so fast breaks never tunnel through discs or rails.
+
+### Selectable Physics Presets (chosen at Setup)
+1. **Realistic** (strict tournament feel — breaking rail-hugged pieces is genuinely challenging):
+   - Sliding kinetic friction deceleration: `mu_g = 1.35 m/s²` (potato-starch-dusted birch)
+   - Disc–disc restitution: `e_disc = 0.86`
+   - Disc–rail restitution: `e_rail = 0.72` (wooden rails absorb noticeable energy)
+   - Molo mass: `m_molo = 2.4`, Piece mass: `m_disc = 1.0`
+   - Max strike speed: `v_max = 3.8 m/s`
+   - Pocket capture: disc centre within `R_POCKET - 0.35 * r` of pocket centre (clean entry required; fast glancing hits can lip out).
+   - **Lintu / Kotka (leaving the board)**: if a disc or molo impacts a rail at normal speed > `2.65 m/s` (or gets pinched against a rail at high impulse), it hops the 20 mm rail and leaves the board (triggers lintu/kotka rule).
+2. **Forgiving** (accessible, livelier breaks):
+   - Sliding kinetic friction deceleration: `mu_g = 0.95 m/s²`
+   - Disc–disc restitution: `e_disc = 0.92`
+   - Disc–rail restitution: `e_rail = 0.84`
+   - Molo mass: `m_molo = 2.6`, Piece mass: `m_disc = 1.0`
+   - Max strike speed: `v_max = 4.2 m/s`
+   - Pocket capture: disc centre within `R_POCKET - 0.10 * r` of pocket centre (generous funneling).
+   - **Lintu / Kotka**: higher hop threshold (`3.55 m/s` normal speed), so only reckless full-power slams fly off the board.
+
+### Core Physics Details
+- **Sliding stop threshold**: speed < `0.008 m/s` snaps to `0.0`.
+- **Disc–disc collision**: exact circle–circle overlap resolution (positional correction + elastic impulse along contact normal using `m_i`, `e_disc`).
+- **Disc–rail collision**: inner square bounds `[-H + r, H - r]`, except within the 4 corner pocket cutouts where discs can enter the pocket zone.
+- **Shot settle**: shot finishes when all active discs + molo have speed `0.0` (or after a 12 s safety cap).
+- **Document constants**: keep physics preset parameters in a dedicated, well-commented `src/physics.rs` struct with unit tests for conservation/rebound, pocket capture, lintu trigger, and rail break.
+
+---
+
+## 4. Game Modes & Strict Tournament Rules (Kemistikilta)
+
+### Setup Options
+- **Players**:
+  - **2 Players**: South (Seat 0) vs North (Seat 2). Each seat can be Human or AI. Default: Human (South) vs AI (North).
+  - **4 Players — Partners (Nelinpeli)**: Opposite seats form teams — Team Red (South + North, 16 pieces total: 8 on North rail, 8 on South rail) vs Team Black (West + East, 16 pieces total). Any seat can be Human or AI. Default: Human (South) + AI Partner (North) vs 2 AI (West, East).
+  - **4 Players — Free-for-All (Jokainen omillaan)**: 4 independent players (South Red, West Gold, North Black, East Green), 8 pieces each on their opposite rail. Any seat can be Human or AI.
+- **AI Difficulty**: **Easy**, **Normal**, **Hard** (controls aim angular jitter, power accuracy, bank-shot selection, and target priority).
+- **Physics Feel**: **Realistic** or **Forgiving** (default: Realistic, clearly selectable at setup).
+
+### Strict Kemistikilta Tournament Rules
+1. **Starting Setup (Alkuasetelma)**:
+   - Each player's 8 pieces sit tightly against their **opposite** rail, 4 on each side of the rail midpoint mark, touching the rail and each other (spaced by `2 * R_DISC + 0.0005 m`).
+2. **Opening Order — Teikkaus**:
+   - Before regular play, a fast, clean **Teikkaus** round decides who goes first:
+     - Each side (2 sides in 2p and 4p Partners; or 4 players in 4p FFA — human shoots, AI shoots automatically with a short animation) places the molo on their baseline and strikes it forward to bank off the **far rail** and stop as close as possible to their **own baseline**.
+     - **Disqualification**: if the molo touches any piece or enters a pocket or leaves the board, that player's teikkaus is disqualified.
+     - Closest valid molo to own baseline wins and starts first (or in 4p Partners, the winning team starts). Include a **"Skip Teikkaus"** button on the teikkaus banner for quick casual restarts if desired, while defaulting to playing teikkaus!
+3. **Baseline Placement & Forward Stroke**:
+   - On your turn, place the molo anywhere along your own baseline (between the two end-crosses / ristikko, inclusive) without overlapping any piece on the board. If the entire baseline is blocked, automatically shift to the nearest valid baseline slot.
+   - **Forward stroke**: the molo MUST be struck forward (velocity component away from your own rail > 0, never backward behind your baseline). Aiming backward is clamped/prevented in the UI with a clear hint ("Forward shots only").
+4. **Scoring & Turn Continuation**:
+   - Pocketing one or more of your own (or team's) pieces **continues your turn**, even if an opponent's piece was also pocketed — UNLESS you committed a foul.
+   - All 4 pockets are equal (no need to call "omat").
+   - Turn order in 4-player rotates **clockwise** (South → West → North → East).
+5. **Fouls & Penalties (Virheet)**:
+   - **Molo pocketed** (or **Kotka** — molo leaves the board): turn ends immediately. One of the shooter's already-pocketed pieces is returned to the board against their opposite rail as close to the midpoint as possible (if the midpoint is occupied, placed adjacent against the rail). If the shooter has 0 pocketed pieces, they incur **1 debt piece (velka)** — the next time they pocket one of their own pieces, it is immediately returned to the opposite rail to pay the debt. (In 4p Partners, debt is shared by the team.)
+   - **Lintu** (a game piece leaves the board): turn ends immediately. The lintu piece is placed inside the **centre circle** at an open spot (in Kemistikilta rules, opponent places it in the centre circle; to keep pace snappy, place it automatically at the clearest centre-circle spot and announce "Lintu! Returned to centre circle").
+   - **Wrong-piece-only hit** (hitting an opponent's piece without moving any of your own pieces — except when clearing a mummo): turn ends immediately (announced clearly in the status banner).
+6. **Mummo Rule (2-Player only; not used in 4-player Partners per Kemistikilta 2.1)**:
+   - A piece is in the **"pimeä" (behind your own baseline)** zone when its centre lies between your own rail and your own baseline.
+   - If you knock an **opponent's piece** behind their baseline (into their pimeä) while it wasn't already there, you have given them a **Mummo**!
+   - Consequence: you are obligated to knock that mummo out (or pocket it) within **3 of your turns** (and you cannot end/win the game while an uncleared mummo you caused remains). If you fail to clear it within 3 turns, that opponent's piece is immediately pocketed for them! If you pocket your last piece while still owing a mummo, your last pocketed piece is returned to the opposite rail (like a molo foul).
+   - Display a subtle amber indicator on any active mummo piece and a HUD badge ("Mummo: 2 turns left") so players understand it immediately.
+7. **End of Game, Catch-Up Turn (Tasoittava vuoro), & Tiebreaker (Uusinta)**:
+   - When a player/team pockets their last piece (and has no uncleared mummo and no unpaid debt), if the other side(s) have taken **one fewer turn**, they get a **catch-up turn (tasoittava lyöntivuoro)** to try to clear all their remaining pieces in one turn!
+   - If the catch-up player also clears all their pieces, the game is tied and enters **Uusinta** (sudden-death tiebreaker starting with 4 pieces per side, then 2, then 1, then molo-uusinta, started by the player who tied it).
+   - If a player pockets both their own last piece AND the opponent's last piece on the same stroke: if the shooter started the game, the opponent wins; if the opponent started, it goes to Uusinta.
+
+---
+
+## 5. Camera & 3D Rendering (macroquad 3D)
+- **Tilted 3D Perspective**: `Camera3D` looking down at the board at ~52°–58° elevation (tuned per aspect ratio so the ENTIRE 91.44 cm board + active baseline + cue stick fit comfortably with zero clipping on phone portrait 360×780, 412×915, phone landscape 844×390, tablet 820×1180, and desktop 1440×900).
+- **Smooth Camera Rotation**: rotates smoothly around the board's vertical axis (Y-up in macroquad 3D) to face the **active shooter's side** (South = 0°, West = 90°, North = 180°, East = 270°). Respects `prefers-reduced-motion` (snaps instantly when reduced motion is on).
+- **3D Table Geometry**:
+  - Room/table surround (warm retro walnut/teal-slate in dark mode, warm sunlit linen/parchment in light mode).
+  - Birch board top with procedural wood-grain lines, dark inked baselines + ristikko + centre circle + centre dot + midpoint ticks.
+  - Raised 3D perimeter rails (4 side beams + corner bolsters) with shading so they pop in 3D.
+  - 4 recessed dark corner pockets with wooden rim lips.
+  - 3D cylindrical discs (pieces + molo) with darker side band, top bevel highlight, centre hole, and subtle drop shadow on the birch surface.
+  - 3D tapered cue stick behind the molo during aiming/swiping, plus a subtle dotted forward aim line and power gauge arc/bar when aiming.
+  - Crisp pocket-drop animation and subtle wood-clack WebAudio procedural sound effects (mute toggleable).
+
+---
+
+## 6. Controls (Phone-First Touch + Desktop Mouse & Keyboard)
+
+### Phone / Touch (Primary)
+1. **Place Molo along Baseline**:
+   - Touch & drag the **molo** (or anywhere along the highlighted baseline strip) sideways to slide it between the left and right ristikko marks.
+   - Visual indicator: glowing baseline track + subtle left/right drag arrows when idle.
+2. **Swipe Through the Striker to Shoot**:
+   - Touch near or behind the molo and **swipe forward through the molo** toward your target!
+   - **Aim direction**: determined by the swipe vector (from touch start through/past the molo; strictly forward — backward swipes are ignored/cancelled cleanly).
+   - **Shot power**: determined by swipe length and velocity (capped smoothly at 100%, with a live power bar + cue-stick draw-back preview while swiping, firing on release or when swiping briskly through the molo).
+   - Also allow a gentle "cancel" by dragging back below the baseline before release.
+3. **Zero accidental gestures**: `touch-action: none` on canvas, large (>=44 px) HUD buttons, safe-area insets.
+
+### Desktop Mouse & Keyboard
+- **Mouse**:
+  - Drag the molo sideways along the baseline to position it (or click any point on the baseline to move the molo there).
+  - Click-and-swipe forward through the molo (same as touch!), OR drag back from the molo like a cue stick and release to shoot (support forward swipe through the molo as primary, and if the user pulls straight back behind the molo > 25 px, show cue pull-back aiming forward so both intuitions work effortlessly!).
+- **Keyboard**:
+  - `A` / `D` or `Left` / `Right`: slide molo along baseline (hold `Shift` for fine control).
+  - `Q` / `E` or `[` / `]`: adjust aim angle.
+  - `W` / `S` or `Up` / `Down`: adjust shot power.
+  - `Space` or `Enter`: strike!
+  - `H`: toggle in-game Rules overlay.
+  - `M`: toggle mute.
+  - `N`: open New Game / Setup modal.
+  - `Escape`: close open overlay.
+
+---
+
+## 7. UI Layout & Phone-First Design
+
+### Screens & Overlays
+1. **Setup / Title Screen** (shown on launch, or via "New" button):
+   - Compact, retro-1970s Finnish birch-and-vermilion card floating over the live 3D board!
+   - Title: **KORONA** with `Preview` badge and subtitle *"Finnish wooden disc game"*.
+   - Segmented selectors (all >= 44 px tall, zero clipping on 360 px width):
+     - **Mode**: `2P` | `4P Partners` | `4P FFA`
+     - **Seats** (compact pills toggling `Human` / `AI` per seat, e.g. `S: You`, `N: AI`)
+     - **AI**: `Easy` | `Normal` | `Hard`
+     - **Physics**: `Realistic` | `Forgiving`
+   - Primary CTA: **Play** (starts Teikkaus) + secondary **Rules** button.
+2. **In-Game HUD** (minimal chrome so the 3D board gets >=75% of the screen):
+   - **Single compact top bar** (height ~44–48 px, respects safe-area-inset-top):
+     - Left: Active turn indicator pill (colour dot + seat name + remaining piece counts, e.g. `Red 8 · Black 8`, plus debt/mummo badge if active).
+     - Right: Compact icon/text buttons (>=44×44 px touch targets): **Rules** (`?`), **Mute** (`♪`), **New** (`↻`).
+   - **Bottom context strip** (compact, ~36–44 px, respects safe-area-inset-bottom):
+     - Short dynamic hint & status banner (e.g., *"Slide molo on baseline, then swipe forward through it to shoot"*, *"Teikkaus: bank off the far rail near your line"*, *"Nice shot! Shoot again"*, *"Molo foul! 1 piece returned"*).
+     - During Teikkaus: compact **Skip Teikkaus** button on the right of the bottom strip.
+     - During aiming: slim live power meter bar integrated into the bottom strip.
+   - **Landscape phone (~844×390)**: compact top bar + side-tucked status so the square board still fills vertical height cleanly without vertical overflow or overlap.
+3. **In-Game Rules Overlay**:
+   - Concise, scannable, scrollable card covering: Objective, Teikkaus, Baseline & Forward Stroke, Continuing Turn, Fouls (Molo/Kotka, Lintu, Debt), Mummo (2P), Catch-Up Turn & Uusinta, and Controls (Touch + Mouse/Keyboard).
+   - Close button (`×` / `Got it`, >=44 px).
+4. **Match End Overlay**:
+   - Winner banner, turns taken, pieces pocketed, fouls, and **Play Again** / **Setup** buttons.
+
+---
+
+## 8. Platform Bridge, Accessibility & Debug Hooks (for E2E Quality Gate)
+Mirror Saaristo's clean JS↔WASM bridge in `src/platform.rs` and `web/index.html`:
+- `korona_ready()` hides the loading overlay when the first frame renders.
+- `korona_dark_mode()` and `korona_reduced_motion()` drive theme and camera animation.
+- `korona_sync(json)` populates `#a11y-controls` (screen name, interactive buttons with `aria-pressed`/`disabled`, `#help-text`, `#live` announcements) so keyboard users, screen readers, and Playwright tests can inspect and drive every control reliably.
+- `?debug=1` exposes `window.__korona_debug`:
+  - `getState()`: returns JSON string (or calls a callback / writes to `#a11y-controls` dataset) with screen, phase (setup / teikkaus / aim / moving / gameover), active seat, remaining counts, physics preset, mode, camera angle, shot count.
+  - `shoot(angleDeg, power01)`: executes a deterministic shot from current molo position.
+  - `moveMolo(normX)`: moves molo along baseline (`-1.0..1.0`).
+  - `skipTeikkaus()`: jumps directly from teikkaus to regular play.
+  - `setSeed(seed)`: deterministic RNG for AI and tests.
+
+---
+
+## 9. Acceptance Tests
+1. **Rust Unit Tests (`cargo test`)**:
+   - Physics: disc–disc elastic collision conserves momentum; disc–rail rebound stays inside `[-H+r, H-r]`; pocket capture triggers at corner pockets; high-speed rail hit triggers lintu/kotka in Realistic mode; Forgiving mode has lower friction & higher restitution than Realistic.
+   - Rules: initial 8-piece placement on opposite rails; forward-stroke enforcement; pocketing own piece continues turn; molo foul returns 1 piece (or adds debt when 0 pocketed, paid on next pocket); lintu returns piece to centre circle; 2P mummo detection, 3-turn obligation, and win-prevention; catch-up turn and Uusinta (4→2→1) trigger when tied; 4P Partners shared pieces & clockwise order; 4P FFA independent pieces.
+2. **Build & Size Gate**:
+   - `./scripts/build-web.sh` succeeds cleanly and `site/korona.wasm` gzipped <= 266,240 bytes (260 KiB).
+3. **Playwright Release Quality Gate** (phone 360×780, 412×915 portrait with touch, phone landscape 844×390, tablet 820×1180, desktop 1440×900 — all in **light** and **dark** mode):
+   - Zero console errors, zero uncaught page errors.
+   - Version badge shows `v0.1.0`.
+   - First-five-minutes flow: load → inspect Setup → toggle Physics / Mode → Start → perform Teikkaus (or Skip) → drag molo along baseline → swipe forward through molo to shoot → pieces move & settle → open Rules → close Rules → open New Game → reload cleanly.
+   - Every screenshot inspected visually: no overlapping text, no clipped controls, full 3D board visible, crisp retro 1970s birch aesthetic in both light and dark modes.
