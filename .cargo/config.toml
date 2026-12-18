@@ -1,0 +1,4 @@
+# quad-snd declares its JS audio functions without a wasm import module;
+# recent Rust no longer allows undefined symbols by default on wasm32.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--allow-undefined"]
