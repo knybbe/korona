@@ -305,7 +305,9 @@ impl PieceColor {
 
 pub const MAX_AIM_ANGLE_DEG: f32 = 80.0;
 pub const MIN_SHOT_POWER: f32 = 0.05;
-pub const FULL_PULL_SCREEN_FRAC: f32 = 0.35;
+pub const FULL_PULL_SCREEN_FRAC: f32 = 0.60;
+/// Power curve exponent: power = t^1.4 for finer low/mid control.
+pub const POWER_CURVE_EXP: f32 = 1.4;
 
 /// Compute forward-clamped aim angle (`[-80°, +80°]`) and whether clamping occurred
 /// from a local-space pull vector (`molo_local - finger_local`, where `+Y` is straight forward).
@@ -322,7 +324,7 @@ pub fn clamp_aim_from_pull_local(pull_local: Vec2, fallback_deg: f32) -> (f32, b
 /// Map screen pull-back distance (`finger -> molo` in logical px) to `0.0..=1.0` over `35%` of `min(w, h)`.
 pub fn power_from_pullback_px(pull_dist_px: f32, screen_w: f32, screen_h: f32) -> f32 {
     let full_span = (screen_w.min(screen_h) * FULL_PULL_SCREEN_FRAC).max(1.0);
-    (pull_dist_px.max(0.0) / full_span).clamp(0.0, 1.0)
+    (pull_dist_px.max(0.0) / full_span).clamp(0.0, 1.0).powf(POWER_CURVE_EXP)
 }
 
 /// Releases below 5% power abort the shot instead of firing.
@@ -2232,14 +2234,14 @@ mod tests {
 
     #[test]
     fn power_maps_from_pullback() {
-        // 360x780 portrait: full span = 35% of 360 = 126 px.
+        // 360x780 portrait: full span = 60% of 360 = 216 px (was 126 px); power = t^1.4.
         assert_eq!(power_from_pullback_px(0.0, 360.0, 780.0), 0.0);
-        assert!((power_from_pullback_px(63.0, 360.0, 780.0) - 0.5).abs() < 1e-4);
-        assert!((power_from_pullback_px(126.0, 360.0, 780.0) - 1.0).abs() < 1e-4);
-        assert_eq!(power_from_pullback_px(220.0, 360.0, 780.0), 1.0);
-
-        // 844x390 landscape: full span = 35% of 390 = 136.5 px.
-        assert!((power_from_pullback_px(136.5 * 0.25, 844.0, 390.0) - 0.25).abs() < 1e-4);
-        assert!((power_from_pullback_px(136.5, 844.0, 390.0) - 1.0).abs() < 1e-4);
+        assert!((power_from_pullback_px(108.0, 360.0, 780.0) - 0.5f32.powf(1.4)).abs() < 1e-4);
+        assert!((power_from_pullback_px(216.0, 360.0, 780.0) - 1.0).abs() < 1e-4);
+        assert!(power_from_pullback_px(126.0, 360.0, 780.0) < 0.55);
+        assert_eq!(power_from_pullback_px(400.0, 360.0, 780.0), 1.0);
+        // 844x390 landscape: full span = 60% of 390 = 234 px.
+        assert!((power_from_pullback_px(234.0, 844.0, 390.0) - 1.0).abs() < 1e-4);
     }
+
 }

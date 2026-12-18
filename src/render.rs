@@ -11,7 +11,8 @@ use crate::rules::{MatchPhase, MatchState, PieceColor, Seat, MIN_SHOT_POWER};
 
 /// Visual length of the rendered birch cue stick (`0.19 m`) so the entire stick at 100% pull
 /// fits cleanly inside `360x780` portrait without clipping at baseline ends or +/-80 deg angles.
-pub const VISUAL_CUE_LEN: f32 = 0.19;
+/// Real-scale cue (98 cm, within 92-110 cm) against the 88 cm play area.
+pub const VISUAL_CUE_LEN: f32 = 0.98;
 use macroquad::camera::{set_camera, set_default_camera, Camera3D, Projection};
 use macroquad::color::Color;
 use macroquad::math::{vec2, vec3, vec4, Mat4, Vec2, Vec3};
@@ -295,7 +296,7 @@ pub fn cue_stick_world_endpoints(
     let pull = if strike_flash_t > 0.0 {
         0.003 + strike_flash_t * 0.04
     } else if aiming {
-        0.008 + power01.clamp(0.0, 1.0) * 0.072
+        0.010 + power01.clamp(0.0, 1.0) * 0.20
     } else {
         0.008
     };
@@ -1534,7 +1535,7 @@ mod tests {
     use crate::rules::MatchConfig;
 
     #[test]
-    fn stick_and_aim_fit_viewport_360x780_at_full_pull() {
+    fn stick_tip_and_aim_fit_viewport_360x780_at_full_pull() {
         let mut state = MatchState::new(MatchConfig::default());
         state.skip_teikkaus();
         let mut cam = BoardCamera::default();
@@ -1557,7 +1558,8 @@ mod tests {
                 let end2 = state.world.molo.pos + dir * trace_aim_distance(&state, state.world.molo.pos, dir);
                 let end_s = cam.board_to_screen_for_viewport(end2, 0.001, sw, sh);
 
-                for (label, pt) in [("tip", tip_s), ("butt", butt_s), ("aim_end", end_s)] {
+                let _ = butt_s; // real-scale grip may run off-screen (v0.1.3)
+                for (label, pt) in [("tip", tip_s), ("aim_end", end_s)] {
                     assert!(
                         pt.x >= 2.0 && pt.x <= sw - 2.0 && pt.y >= 50.0 && pt.y <= sh - 50.0,
                         "{label} clipped on 360x780 at norm_x={norm_x}, ang={ang}: {pt:?}"

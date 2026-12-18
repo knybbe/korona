@@ -233,3 +233,8 @@ Mirror Saaristo's clean JS↔WASM bridge in `src/platform.rs` and `web/index.htm
 - E2E (touch, 360/412): drag molo → state moloNormX changes; touch behind molo, drag to pull back → state shows aiming with power>0 (debug getState fields "aiming", "aimPower", "aimAngleDeg"); release → shotCount increments. vs AI, cameraAngle stays 0 across AI turn.
 - Version 0.1.2.
 
+
+## v0.1.3 Addendum
+- Cue rendered at real scale (0.98 m) so it extends from the molo back past the rail; draw-back = 10 mm + power x 200 mm. On 360 px the grip may leave the screen; tip, molo and aim line stay visible.
+- Power: full power at 60% of min(screen w,h) pull (was 35%; 216 px vs 126 px on a 360 px phone), power = t^1.4. Keyboard W/S rate 0.40/s (was 0.68/s).
+- Test power_maps_from_pullback: 108 px on 360x780 -> 0.5^1.4; 216 px -> 1.0; 844x390 full at 234 px.

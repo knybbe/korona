@@ -517,7 +517,7 @@ impl App {
                     pow_delta -= 1.0;
                 }
                 if pow_delta != 0.0 {
-                    self.state.aim_power = (self.state.aim_power + pow_delta * 0.68 * fine * dt)
+                    self.state.aim_power = (self.state.aim_power + pow_delta * 0.40 * fine * dt)
                         .clamp(MIN_SHOT_POWER, 1.0);
                     self.keyboard_aim_visible = true;
                 }
