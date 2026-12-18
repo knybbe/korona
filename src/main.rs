@@ -1,4 +1,4 @@
-//! Korona (v0.1.0 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.2 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
@@ -18,14 +18,21 @@ use macroquad::input::{
 use macroquad::math::{vec2, Vec2};
 use macroquad::miniquad;
 use macroquad::time::{get_frame_time, get_time};
-use macroquad::window::{next_frame, Conf};
+use macroquad::window::{next_frame, screen_height, screen_width, Conf};
 use physics::{PhysicsPreset, BASELINE_HALF_SPAN, BASELINE_OFFSET, MOLO_HEIGHT};
 use platform::{push_json_str, DebugCmd};
-use render::{AimVisual, BoardCamera, BoardRenderer};
-use rules::{AiDifficulty, GameMode, MatchConfig, MatchPhase, MatchState, PieceColor, Rng};
+use render::{cue_stick_world_endpoints, AimVisual, BoardCamera, BoardRenderer};
+use rules::{
+    clamp_aim_from_pull_local, power_from_pullback_px, AiDifficulty, GameMode, MatchConfig,
+    MatchPhase, MatchState, PieceColor, Rng, MAX_AIM_ANGLE_DEG, MIN_SHOT_POWER,
+};
 use ui::{Overlay, UiAction, UiContext, UiSystem};
 
 const PREFS_KEY: &str = "korona-prefs-v1";
+/// Screen hit radius for grabbing and sliding the molo (`>= 22 px` per spec, `< 44 px` stick zone).
+const MOLO_HIT_RADIUS_PX: f32 = 28.0;
+/// Screen hit tolerance around the rendered cue stick shaft segment.
+const STICK_HIT_RADIUS_PX: f32 = 26.0;
 
 fn window_conf() -> Conf {
     Conf {
@@ -45,24 +52,13 @@ enum Gesture {
     RulesDrag {
         last_y: f32,
     },
-    NearMolo {
-        start_screen: Vec2,
-        start_local: Vec2,
-        start_norm_x: f32,
-        samples: Vec<(f64, Vec2)>,
-    },
-    SlideBaseline {
+    DragMolo {
         grab_offset_x: f32,
     },
-    ForwardSwipe {
-        start_local: Vec2,
-        samples: Vec<(f64, Vec2)>,
-        live_power: f32,
-        cancelled: bool,
-    },
-    PullBack {
-        live_power: f32,
-        cancelled: bool,
+    AimStick {
+        power: f32,
+        clamped: bool,
+        over_cancel: bool,
     },
 }
 
@@ -71,6 +67,7 @@ enum PointerEv {
     Down(Vec2),
     Move(Vec2),
     Up(Vec2),
+    SecondaryDown(Vec2),
     Cancel,
 }
 
@@ -119,6 +116,8 @@ impl miniquad::EventHandler for InputCollector {
                 if self.active_touch_id.is_none() {
                     self.active_touch_id = Some(id);
                     self.events.push(PointerEv::Down(pos));
+                } else {
+                    self.events.push(PointerEv::SecondaryDown(pos));
                 }
             }
             miniquad::TouchPhase::Moved => {
@@ -164,6 +163,8 @@ struct App {
     input_sub: usize,
     collector: InputCollector,
     keyboard_aim_visible: bool,
+    keyboard_aim_clamped: bool,
+    shift_turn_repeat_t: f32,
     strike_flash_t: f32,
     pending_ai: Option<PendingAi>,
     last_published_state: String,
@@ -180,7 +181,7 @@ impl App {
         let debug_enabled = platform::query_int("debug") == Some(1);
 
         let mut cam = BoardCamera::default();
-        cam.snap_to_seat(state.active_seat);
+        cam.snap_to_seat(state.camera_target_seat());
 
         Self {
             state,
@@ -197,10 +198,37 @@ impl App {
             input_sub,
             collector: InputCollector::default(),
             keyboard_aim_visible: false,
+            keyboard_aim_clamped: false,
+            shift_turn_repeat_t: 0.0,
             strike_flash_t: 0.0,
             pending_ai: None,
             last_published_state: String::new(),
             debug_enabled,
+        }
+    }
+
+    fn cancel_aim(&mut self) {
+        self.gesture = Gesture::Idle;
+        self.keyboard_aim_visible = false;
+        self.keyboard_aim_clamped = false;
+        self.collector.active_touch_id = None;
+        self.collector.mouse_is_down = false;
+    }
+
+    fn camera_should_rotate(&self) -> bool {
+        let cfg = if !self.match_started && self.overlay == Overlay::Setup {
+            &self.draft_config
+        } else {
+            &self.state.config
+        };
+        cfg.humans_on_multiple_sides() && cfg.rotate_to_shooter
+    }
+
+    fn active_camera_seat(&self) -> rules::Seat {
+        if !self.match_started && self.overlay == Overlay::Setup {
+            self.draft_config.camera_target_seat(self.state.active_seat)
+        } else {
+            self.state.camera_target_seat()
         }
     }
 
@@ -214,13 +242,21 @@ impl App {
                     // Preview the selected mode's rack live on the 3D board behind Setup!
                     if !self.match_started {
                         self.state = MatchState::new(self.draft_config.clone());
-                        self.cam.snap_to_seat(self.state.active_seat);
+                        self.cam.snap_to_seat(self.state.camera_target_seat());
                     }
                 }
             }
             UiAction::ToggleSeat(seat) => {
                 let idx = seat as usize;
                 self.draft_config.seat_human[idx] = !self.draft_config.seat_human[idx];
+                save_prefs(&self.draft_config, self.audio.muted);
+                if !self.match_started {
+                    self.state.config = self.draft_config.clone();
+                    self.cam.snap_to_seat(self.state.camera_target_seat());
+                }
+            }
+            UiAction::SetRotateToShooter(on) => {
+                self.draft_config.rotate_to_shooter = on;
                 save_prefs(&self.draft_config, self.audio.muted);
             }
             UiAction::SetAi(diff) => {
@@ -237,26 +273,22 @@ impl App {
                 self.match_started = true;
                 self.overlay = Overlay::None;
                 self.pending_ai = None;
-                self.keyboard_aim_visible = false;
-                if reduced_motion {
-                    self.cam.snap_to_seat(self.state.active_seat);
-                }
+                self.cancel_aim();
+                self.cam.snap_to_seat(self.state.camera_target_seat());
             }
             UiAction::PlayAgain => {
                 self.state = MatchState::new(self.state.config.clone());
                 self.match_started = true;
                 self.overlay = Overlay::None;
                 self.pending_ai = None;
-                self.keyboard_aim_visible = false;
-                if reduced_motion {
-                    self.cam.snap_to_seat(self.state.active_seat);
-                }
+                self.cancel_aim();
+                self.cam.snap_to_seat(self.state.camera_target_seat());
             }
             UiAction::OpenRules => {
                 self.rules_from_setup = self.overlay == Overlay::Setup;
                 self.overlay = Overlay::Rules;
                 self.ui.rules_scroll = 0.0;
-                self.gesture = Gesture::Idle;
+                self.cancel_aim();
             }
             UiAction::CloseOverlay => {
                 match self.overlay {
@@ -274,7 +306,7 @@ impl App {
                     }
                     Overlay::None => {}
                 }
-                self.gesture = Gesture::Idle;
+                self.cancel_aim();
             }
             UiAction::ToggleMute => {
                 self.audio.muted = !self.audio.muted;
@@ -283,19 +315,23 @@ impl App {
             UiAction::OpenSetup => {
                 self.draft_config = self.state.config.clone();
                 self.overlay = Overlay::Setup;
-                self.gesture = Gesture::Idle;
+                self.cancel_aim();
             }
             UiAction::SkipTeikkaus => {
                 self.pending_ai = None;
+                self.cancel_aim();
                 self.state.skip_teikkaus();
-                if reduced_motion {
-                    self.cam.snap_to_seat(self.state.active_seat);
+                if reduced_motion || !self.camera_should_rotate() {
+                    self.cam.snap_to_seat(self.state.camera_target_seat());
                 }
             }
             UiAction::KeyboardShoot => {
                 if self.overlay == Overlay::None && self.can_human_shoot() {
                     self.fire_shot(self.state.aim_angle_deg, self.state.aim_power);
                 }
+            }
+            UiAction::CancelAim => {
+                self.cancel_aim();
             }
         }
     }
@@ -313,8 +349,9 @@ impl App {
                         self.overlay = Overlay::None;
                     }
                     self.pending_ai = None;
+                    self.cancel_aim();
                     self.state.skip_teikkaus();
-                    self.cam.snap_to_seat(self.state.active_seat);
+                    self.cam.snap_to_seat(self.state.camera_target_seat());
                 }
                 DebugCmd::MoveMolo { norm_x } => {
                     self.pending_ai = None;
@@ -343,11 +380,12 @@ impl App {
     }
 
     fn fire_shot(&mut self, angle_deg: f32, power01: f32) {
-        let p = power01.clamp(0.06, 1.0);
+        let p = power01.clamp(MIN_SHOT_POWER, 1.0);
         if self.state.execute_shot_polar(angle_deg, p).is_ok() {
             self.audio.play_cue_strike(p);
             self.strike_flash_t = 0.11;
             self.keyboard_aim_visible = false;
+            self.keyboard_aim_clamped = false;
             self.gesture = Gesture::Idle;
         }
     }
@@ -371,8 +409,8 @@ impl App {
         if is_key_pressed(KeyCode::Escape) {
             if self.overlay != Overlay::None {
                 self.apply_action(UiAction::CloseOverlay, reduced_motion);
-            } else if !matches!(self.gesture, Gesture::Idle) {
-                self.gesture = Gesture::Idle;
+            } else if !matches!(self.gesture, Gesture::Idle) || self.keyboard_aim_visible {
+                self.cancel_aim();
             }
             return;
         }
@@ -414,11 +452,9 @@ impl App {
                     return;
                 }
 
-                let fine = if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) {
-                    0.26
-                } else {
-                    1.0
-                };
+                let shift_down =
+                    is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+                let fine = if shift_down { 0.25 } else { 1.0 };
 
                 // Baseline molo slide: A / D or Left / Right
                 let mut slide = 0.0_f32;
@@ -431,21 +467,45 @@ impl App {
                 if slide != 0.0 {
                     let next_norm = self.state.molo_norm_x + slide * 1.15 * fine * dt;
                     self.state.place_molo_norm(next_norm);
-                    self.keyboard_aim_visible = true;
                 }
 
-                // Aim angle: Q / E or [ / ]
+                // Aim angle: Q / E or [ / ] (Shift = fine 0.25 deg steps)
+                let left_down = is_key_down(KeyCode::Q) || is_key_down(KeyCode::LeftBracket);
+                let right_down = is_key_down(KeyCode::E) || is_key_down(KeyCode::RightBracket);
+                let left_press =
+                    is_key_pressed(KeyCode::Q) || is_key_pressed(KeyCode::LeftBracket);
+                let right_press =
+                    is_key_pressed(KeyCode::E) || is_key_pressed(KeyCode::RightBracket);
                 let mut turn = 0.0_f32;
-                if is_key_down(KeyCode::Q) || is_key_down(KeyCode::LeftBracket) {
+                if left_down {
                     turn -= 1.0;
                 }
-                if is_key_down(KeyCode::E) || is_key_down(KeyCode::RightBracket) {
+                if right_down {
                     turn += 1.0;
                 }
                 if turn != 0.0 {
+                    let next_deg = if shift_down {
+                        if left_press || right_press {
+                            self.shift_turn_repeat_t = 0.28;
+                            self.state.aim_angle_deg + turn * 0.25
+                        } else {
+                            self.shift_turn_repeat_t -= dt;
+                            if self.shift_turn_repeat_t <= 0.0 {
+                                self.shift_turn_repeat_t = 0.07;
+                                self.state.aim_angle_deg + turn * 0.25
+                            } else {
+                                self.state.aim_angle_deg
+                            }
+                        }
+                    } else {
+                        self.state.aim_angle_deg + turn * 58.0 * dt
+                    };
+                    self.keyboard_aim_clamped = next_deg.abs() > MAX_AIM_ANGLE_DEG;
                     self.state.aim_angle_deg =
-                        (self.state.aim_angle_deg + turn * 58.0 * fine * dt).clamp(-84.0, 84.0);
+                        next_deg.clamp(-MAX_AIM_ANGLE_DEG, MAX_AIM_ANGLE_DEG);
                     self.keyboard_aim_visible = true;
+                } else {
+                    self.shift_turn_repeat_t = 0.0;
                 }
 
                 // Power: W / S or Up / Down
@@ -457,8 +517,8 @@ impl App {
                     pow_delta -= 1.0;
                 }
                 if pow_delta != 0.0 {
-                    self.state.aim_power =
-                        (self.state.aim_power + pow_delta * 0.68 * fine * dt).clamp(0.08, 1.0);
+                    self.state.aim_power = (self.state.aim_power + pow_delta * 0.68 * fine * dt)
+                        .clamp(MIN_SHOT_POWER, 1.0);
                     self.keyboard_aim_visible = true;
                 }
 
@@ -489,30 +549,34 @@ impl App {
         self.collector.events.clear();
         repeat_all_miniquad_input(&mut self.collector, self.input_sub);
         let events: Vec<PointerEv> = self.collector.events.drain(..).collect();
-        let base_now = get_time();
 
-        for (ev_idx, ev) in events.iter().copied().enumerate() {
-            // Monotonic micro-offset so multi-event bursts within one frame still compute velocity.
-            let now = base_now + (ev_idx as f64) * 0.008;
+        for ev in events {
             match ev {
                 PointerEv::Cancel => {
                     self.gesture = Gesture::Idle;
                 }
+                PointerEv::SecondaryDown(p_screen) => {
+                    if self.ui.hit_test(p_screen) == Some(UiAction::CancelAim)
+                        || self.ui.is_over_cancel(p_screen)
+                    {
+                        self.cancel_aim();
+                    }
+                }
                 PointerEv::Down(p_screen) => {
-                    self.on_pointer_down(p_screen, now, reduced_motion);
+                    self.on_pointer_down(p_screen, reduced_motion);
                 }
                 PointerEv::Move(p_screen) => {
-                    self.on_pointer_move(p_screen, now);
+                    self.on_pointer_move(p_screen);
                 }
                 PointerEv::Up(p_screen) => {
-                    self.on_pointer_move(p_screen, now);
+                    self.on_pointer_move(p_screen);
                     self.on_pointer_up();
                 }
             }
         }
     }
 
-    fn on_pointer_down(&mut self, p_screen: Vec2, now: f64, reduced_motion: bool) {
+    fn on_pointer_down(&mut self, p_screen: Vec2, reduced_motion: bool) {
         // 1. Check UI hit zones first.
         if let Some(action) = self.ui.hit_test(p_screen) {
             self.apply_action(action, reduced_motion);
@@ -530,44 +594,86 @@ impl App {
             }
         }
 
-        // 3. Board molo slide & swipe-to-shoot gestures on human turn.
+        // 3. Board molo placement & grab-the-stick pull-back aiming on human turn.
         if self.overlay == Overlay::None
             && self.can_human_shoot()
             && !self
                 .ui
                 .point_in_any_chrome(p_screen, self.overlay, self.state.phase)
         {
-            if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
-                let seat = self.state.active_seat;
-                let b_local = seat.world_to_local(b_world);
-                let molo_local = seat.world_to_local(self.state.world.molo.pos);
-                let molo_screen = self
-                    .cam
-                    .board_to_screen(self.state.world.molo.pos, MOLO_HEIGHT * 0.5);
+            let seat = self.state.active_seat;
+            let molo_screen = self
+                .cam
+                .board_to_screen(self.state.world.molo.pos, MOLO_HEIGHT * 0.5);
+            let b_local = self
+                .cam
+                .screen_to_board(p_screen, MOLO_HEIGHT * 0.5)
+                .map(|bw| seat.world_to_local(bw));
 
-                let near_molo = p_screen.distance(molo_screen) <= 72.0
-                    || ((b_local.x - molo_local.x).abs() <= 0.095
-                        && b_local.y <= -BASELINE_OFFSET + 0.075
-                        && b_local.y >= -0.66);
+            // 1. Place molo: drag molo (`hit radius >= 22 px` screen) along active baseline.
+            if p_screen.distance(molo_screen) <= MOLO_HIT_RADIUS_PX {
+                let local_x = b_local
+                    .map(|bl| bl.x)
+                    .unwrap_or(self.state.molo_norm_x * BASELINE_HALF_SPAN);
+                let grab_offset_x = self.state.molo_norm_x * BASELINE_HALF_SPAN - local_x;
+                self.keyboard_aim_visible = false;
+                self.keyboard_aim_clamped = false;
+                self.gesture = Gesture::DragMolo { grab_offset_x };
+                return;
+            }
 
-                if near_molo {
-                    self.gesture = Gesture::NearMolo {
-                        start_screen: p_screen,
-                        start_local: b_local,
-                        start_norm_x: self.state.molo_norm_x,
-                        samples: vec![(now, b_local)],
-                    };
-                } else if (b_local.y - (-BASELINE_OFFSET)).abs() <= 0.080
-                    && b_local.x.abs() <= BASELINE_HALF_SPAN + 0.09
-                {
-                    self.state.place_molo_norm(b_local.x / BASELINE_HALF_SPAN);
-                    self.gesture = Gesture::SlideBaseline { grab_offset_x: 0.0 };
-                }
+            // 2. Grab stick: touch cue stick or anywhere behind the molo (shooter's rail half-plane).
+            let (tip3, butt3) = cue_stick_world_endpoints(
+                &self.state,
+                self.state.aim_angle_deg,
+                self.state.aim_power,
+                self.keyboard_aim_visible,
+                0.0,
+            );
+            let tip_s = self.cam.world3_to_screen(tip3);
+            let butt_s = self.cam.world3_to_screen(butt3);
+            let on_stick = point_to_segment_dist(p_screen, tip_s, butt_s) <= STICK_HIT_RADIUS_PX;
+            let behind_molo = b_local
+                .map(|bl| bl.y <= -BASELINE_OFFSET + 0.004)
+                .unwrap_or(false);
+
+            if on_stick || behind_molo {
+                self.keyboard_aim_visible = false;
+                self.keyboard_aim_clamped = false;
+                let (power, clamped, over_cancel) = self.compute_stick_pull(p_screen);
+                self.gesture = Gesture::AimStick {
+                    power,
+                    clamped,
+                    over_cancel,
+                };
             }
         }
     }
 
-    fn on_pointer_move(&mut self, p_screen: Vec2, now: f64) {
+    fn compute_stick_pull(&mut self, p_screen: Vec2) -> (f32, bool, bool) {
+        let over_cancel = self.ui.is_over_cancel(p_screen);
+        let molo_screen = self
+            .cam
+            .board_to_screen(self.state.world.molo.pos, MOLO_HEIGHT * 0.5);
+        let dist_px = p_screen.distance(molo_screen);
+        let power = power_from_pullback_px(dist_px, screen_width(), screen_height());
+
+        let mut clamped = false;
+        if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
+            let seat = self.state.active_seat;
+            let finger_local = seat.world_to_local(b_world);
+            let molo_local = seat.world_to_local(self.state.world.molo.pos);
+            let pull_local = molo_local - finger_local;
+            let (ang, was_clamped) =
+                clamp_aim_from_pull_local(pull_local, self.state.aim_angle_deg);
+            self.state.aim_angle_deg = ang;
+            clamped = was_clamped;
+        }
+        self.state.aim_power = power;
+        (power, clamped, over_cancel)
+    }
+
+    fn on_pointer_move(&mut self, p_screen: Vec2) {
         match &mut self.gesture {
             Gesture::Idle | Gesture::ConsumedUi => {}
             Gesture::RulesDrag { last_y } => {
@@ -575,120 +681,40 @@ impl App {
                 *last_y = p_screen.y;
                 self.ui.scroll_rules(dy);
             }
-            Gesture::SlideBaseline { grab_offset_x } => {
+            Gesture::DragMolo { grab_offset_x } => {
+                let offset = *grab_offset_x;
                 if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
                     let b_local = self.state.active_seat.world_to_local(b_world);
-                    let target_x = b_local.x + *grab_offset_x;
+                    let target_x = b_local.x + offset;
                     self.state.place_molo_norm(target_x / BASELINE_HALF_SPAN);
                 }
             }
-            Gesture::NearMolo {
-                start_screen,
-                start_local,
-                start_norm_x,
-                samples,
-            } => {
-                if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
-                    let curr_local = self.state.active_seat.world_to_local(b_world);
-                    push_swipe_sample(samples, now, curr_local);
-                    let d_px = p_screen - *start_screen;
-                    let d_loc = curr_local - *start_local;
-
-                    if d_px.length() >= 7.0 {
-                        if d_loc.y > 0.015 && d_loc.y > d_loc.x.abs() * 0.40 {
-                            let s_loc = *start_local;
-                            let cloned = samples.clone();
-                            let (pow, canc, ang) = compute_forward_swipe(
-                                &self.state,
-                                s_loc,
-                                curr_local,
-                                &cloned,
-                            );
-                            self.state.aim_angle_deg = ang;
-                            if !canc {
-                                self.state.aim_power = pow;
-                            }
-                            self.gesture = Gesture::ForwardSwipe {
-                                start_local: s_loc,
-                                samples: cloned,
-                                live_power: pow,
-                                cancelled: canc,
-                            };
-                        } else if d_loc.y < -0.022 && d_px.y > 25.0 {
-                            let (pow, canc, ang) = compute_pull_back(&self.state, curr_local);
-                            self.state.aim_angle_deg = ang;
-                            if !canc {
-                                self.state.aim_power = pow;
-                            }
-                            self.gesture = Gesture::PullBack {
-                                live_power: pow,
-                                cancelled: canc,
-                            };
-                        } else if d_loc.x.abs() > 0.010 && curr_local.y < -BASELINE_OFFSET + 0.055 {
-                            let grab = *start_norm_x * BASELINE_HALF_SPAN - start_local.x;
-                            self.state
-                                .place_molo_norm((curr_local.x + grab) / BASELINE_HALF_SPAN);
-                            self.gesture = Gesture::SlideBaseline {
-                                grab_offset_x: grab,
-                            };
-                        }
-                    }
-                }
-            }
-            Gesture::ForwardSwipe {
-                start_local,
-                samples,
-                live_power,
-                cancelled,
-            } => {
-                if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
-                    let curr_local = self.state.active_seat.world_to_local(b_world);
-                    push_swipe_sample(samples, now, curr_local);
-                    let (pow, canc, ang) =
-                        compute_forward_swipe(&self.state, *start_local, curr_local, samples);
-                    *live_power = pow;
-                    *cancelled = canc;
-                    if !canc {
-                        self.state.aim_angle_deg = ang;
-                        self.state.aim_power = pow;
-                    }
-                }
-            }
-            Gesture::PullBack {
-                live_power,
-                cancelled,
-            } => {
-                if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
-                    let curr_local = self.state.active_seat.world_to_local(b_world);
-                    let (pow, canc, ang) = compute_pull_back(&self.state, curr_local);
-                    *live_power = pow;
-                    *cancelled = canc;
-                    if !canc {
-                        self.state.aim_angle_deg = ang;
-                        self.state.aim_power = pow;
-                    }
-                }
+            Gesture::AimStick { .. } => {
+                let (power, clamped, over_cancel) = self.compute_stick_pull(p_screen);
+                self.gesture = Gesture::AimStick {
+                    power,
+                    clamped,
+                    over_cancel,
+                };
             }
         }
     }
 
     fn on_pointer_up(&mut self) {
         let finished = std::mem::replace(&mut self.gesture, Gesture::Idle);
-        match finished {
-            Gesture::ForwardSwipe {
-                live_power,
-                cancelled,
-                ..
+        if let Gesture::AimStick {
+            power, over_cancel, ..
+        } = finished
+        {
+            if !over_cancel
+                && self.can_human_shoot()
+                && self.state.release_aimed_shot(self.state.aim_angle_deg, power)
+            {
+                self.audio.play_cue_strike(power);
+                self.strike_flash_t = 0.11;
             }
-            | Gesture::PullBack {
-                live_power,
-                cancelled,
-            } => {
-                if !cancelled && live_power >= 0.06 && self.can_human_shoot() {
-                    self.fire_shot(self.state.aim_angle_deg, live_power);
-                }
-            }
-            _ => {}
+            self.keyboard_aim_visible = false;
+            self.keyboard_aim_clamped = false;
         }
     }
 
@@ -758,7 +784,16 @@ impl App {
         let mpos = self.state.world.molo.pos;
         let cam_deg = (self.cam.angle_deg() * 10.0).round() / 10.0;
 
-        let mut s = String::with_capacity(512);
+        let human_aiming = self.overlay == Overlay::None
+            && self.can_human_shoot()
+            && (matches!(self.gesture, Gesture::AimStick { .. }) || self.keyboard_aim_visible);
+        let debug_power = match &self.gesture {
+            Gesture::AimStick { power, .. } => *power,
+            _ if self.keyboard_aim_visible || self.pending_ai.is_some() => self.state.aim_power,
+            _ => 0.0,
+        };
+
+        let mut s = String::with_capacity(576);
         s.push_str("{\"screen\":");
         push_json_str(&mut s, screen);
         s.push_str(",\"phase\":");
@@ -779,8 +814,16 @@ impl App {
         s.push_str(",\"aiDifficulty\":");
         push_json_str(&mut s, self.state.config.ai_difficulty.label());
         s.push_str(&format!(
-            ",\"cameraAngle\":{cam_deg:.1},\"shotCount\":{},\"moloNormX\":{:.4},\"moloPos\":[{:.4},{:.4}]",
-            self.state.shot_count, self.state.molo_norm_x, mpos.x, mpos.y
+            ",\"rotateToShooter\":{},\"cameraAngle\":{cam_deg:.1},\"shotCount\":{},\"moloNormX\":{:.4},\"moloPos\":[{:.4},{:.4}]",
+            self.state.config.rotate_to_shooter,
+            self.state.shot_count,
+            self.state.molo_norm_x,
+            mpos.x,
+            mpos.y
+        ));
+        s.push_str(&format!(
+            ",\"aiming\":{},\"aimPower\":{:.4},\"aimAngleDeg\":{:.2}",
+            human_aiming, debug_power, self.state.aim_angle_deg
         ));
         s.push_str(&format!(
             ",\"debt\":[{},{},{},{}],\"mummoCount\":{},\"muted\":{},\"darkMode\":{}",
@@ -808,61 +851,14 @@ impl App {
     }
 }
 
-fn push_swipe_sample(samples: &mut Vec<(f64, Vec2)>, now: f64, pos: Vec2) {
-    samples.push((now, pos));
-    while samples.len() > 2 && (now - samples[0].0) > 0.095 {
-        samples.remove(0);
+fn point_to_segment_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_squared();
+    if len_sq < 1e-5 {
+        return p.distance(a);
     }
-}
-
-fn compute_forward_swipe(
-    state: &MatchState,
-    start_local: Vec2,
-    curr_local: Vec2,
-    samples: &[(f64, Vec2)],
-) -> (f32, bool, f32) {
-    // Gentle cancel when dragged back behind the shooter's baseline before release.
-    if curr_local.y < -BASELINE_OFFSET - 0.012 {
-        return (0.0, true, state.aim_angle_deg);
-    }
-
-    let molo_local = vec2(state.molo_norm_x * BASELINE_HALF_SPAN, -BASELINE_OFFSET);
-    let aim_vec = if curr_local.y > -BASELINE_OFFSET + 0.022 {
-        curr_local - molo_local
-    } else {
-        curr_local - start_local
-    };
-
-    if aim_vec.y <= 0.004 {
-        return (0.0, true, state.aim_angle_deg);
-    }
-
-    let angle_deg = aim_vec.x.atan2(aim_vec.y).to_degrees().clamp(-84.0, 84.0);
-    let swipe_dist = (curr_local - start_local).length();
-    let dist_power = ((swipe_dist - 0.020) / 0.30).clamp(0.0, 1.0);
-
-    let mut vel_mps = 0.0_f32;
-    if let (Some(first), Some(last)) = (samples.first(), samples.last()) {
-        let dt = (last.0 - first.0) as f32;
-        if dt > 0.004 {
-            let fwd = (last.1.y - first.1.y).max(0.0);
-            vel_mps = (last.1 - first.1).length() / dt * (0.5 + 0.5 * (fwd / (swipe_dist + 1e-4)));
-        }
-    }
-    let vel_power = ((vel_mps - 0.35) / 2.6).clamp(0.0, 1.0);
-    let power = (dist_power * 0.72 + vel_power * 0.45).clamp(0.08, 1.0);
-    (power, false, angle_deg)
-}
-
-fn compute_pull_back(state: &MatchState, curr_local: Vec2) -> (f32, bool, f32) {
-    let molo_local = vec2(state.molo_norm_x * BASELINE_HALF_SPAN, -BASELINE_OFFSET);
-    let pull = molo_local - curr_local;
-    if pull.y <= 0.010 || pull.length() < 0.016 {
-        return (0.0, true, state.aim_angle_deg);
-    }
-    let angle_deg = pull.x.atan2(pull.y).to_degrees().clamp(-84.0, 84.0);
-    let power = ((pull.length() - 0.016) / 0.21).clamp(0.08, 1.0);
-    (power, false, angle_deg)
+    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
 }
 
 fn load_prefs() -> (MatchConfig, bool) {
@@ -896,6 +892,9 @@ fn load_prefs() -> (MatchConfig, bool) {
                         PhysicsPreset::Realistic
                     };
                 }
+                "rotate" => {
+                    cfg.rotate_to_shooter = v.trim() != "0";
+                }
                 "muted" => {
                     muted = v.trim() == "1";
                 }
@@ -908,10 +907,11 @@ fn load_prefs() -> (MatchConfig, bool) {
 
 fn save_prefs(cfg: &MatchConfig, muted: bool) {
     let data = format!(
-        "mode={}\nai={}\nphysics={}\nmuted={}\n",
+        "mode={}\nai={}\nphysics={}\nrotate={}\nmuted={}\n",
         cfg.mode.id_str(),
         cfg.ai_difficulty.label(),
         cfg.physics_preset.id_str(),
+        if cfg.rotate_to_shooter { 1 } else { 0 },
         if muted { 1 } else { 0 }
     );
     platform::store_set(PREFS_KEY, &data);
@@ -950,37 +950,41 @@ async fn main() {
             app.strike_flash_t = (app.strike_flash_t - dt).max(0.0);
         }
 
-        // 3. Smoothly rotate 3D camera to face the active shooter's side.
-        app.cam
-            .update(app.state.active_seat, reduced_motion, dt);
+        // 3. Update 3D camera: fixed on human's side unless multi-side pass-and-play with Rotate On.
+        let snap_cam = reduced_motion || !app.camera_should_rotate();
+        app.cam.update(app.active_camera_seat(), snap_cam, dt);
 
         // 4. Render 3D birch board, discs, molo, aim guide, and tapered cue stick.
-        let (live_power, shot_cancelled, actively_aiming) = match &app.gesture {
-            Gesture::ForwardSwipe {
-                live_power,
-                cancelled,
-                ..
-            }
-            | Gesture::PullBack {
-                live_power,
-                cancelled,
-            } => (Some(*live_power), *cancelled, true),
-            _ => (None, false, false),
+        let (stick_power, stick_clamped, over_cancel, pointer_aiming) = match &app.gesture {
+            Gesture::AimStick {
+                power,
+                clamped,
+                over_cancel,
+            } => (Some(*power), *clamped, *over_cancel, true),
+            _ => (None, false, false, false),
         };
 
-        let show_cue = app.overlay == Overlay::None
-            && (app.state.phase == MatchPhase::Aim || app.state.phase == MatchPhase::Teikkaus)
-            && (actively_aiming || app.keyboard_aim_visible || app.pending_ai.is_some());
+        let in_play_aim = app.overlay == Overlay::None
+            && (app.state.phase == MatchPhase::Aim || app.state.phase == MatchPhase::Teikkaus);
+        let human_aiming =
+            in_play_aim && app.can_human_shoot() && (pointer_aiming || app.keyboard_aim_visible);
+        let show_stick = in_play_aim && (app.can_human_shoot() || app.pending_ai.is_some());
+        let show_aim = in_play_aim && (human_aiming || app.pending_ai.is_some());
+        let aim_clamped =
+            (pointer_aiming && stick_clamped) || (app.keyboard_aim_visible && app.keyboard_aim_clamped);
+        let eff_power = stick_power.unwrap_or(app.state.aim_power);
 
         let show_slide_arrows = app.overlay == Overlay::None
             && app.can_human_shoot()
-            && matches!(app.gesture, Gesture::Idle | Gesture::SlideBaseline { .. });
+            && matches!(app.gesture, Gesture::Idle | Gesture::DragMolo { .. })
+            && !app.keyboard_aim_visible;
 
         let aim_vis = AimVisual {
-            show_cue,
+            show_stick,
+            show_aim,
+            aim_clamped,
             aim_angle_deg: app.state.aim_angle_deg,
-            power01: live_power.unwrap_or(app.state.aim_power),
-            cancelled: shot_cancelled,
+            power01: eff_power,
             show_slide_arrows,
             strike_flash_t: app.strike_flash_t,
             state: &app.state,
@@ -994,15 +998,26 @@ async fn main() {
         } else {
             None
         };
+        let molo_screen = if app.state.world.molo.visible {
+            Some(
+                app.cam
+                    .board_to_screen(app.state.world.molo.pos, MOLO_HEIGHT * 0.5),
+            )
+        } else {
+            None
+        };
         let ui_ctx = UiContext {
             state: &app.state,
             draft_config: &app.draft_config,
             overlay: app.overlay,
             muted: app.audio.muted,
             dark_mode,
-            live_power,
-            show_power_bar: show_cue,
-            shot_cancelled,
+            aiming: human_aiming,
+            aim_clamped,
+            aim_power: eff_power,
+            show_power_bar: show_aim,
+            over_cancel,
+            molo_screen,
             hover_pos,
             focused_action: platform::focused(),
         };

@@ -256,8 +256,10 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
         AiDifficulty::Normal => (1.5, 0.055),
         AiDifficulty::Hard => (0.42, 0.018),
     };
-    best_plan.angle_deg =
-        (best_plan.angle_deg + rng.range_f32(-ang_err, ang_err)).clamp(-83.0, 83.0);
+    best_plan.angle_deg = (best_plan.angle_deg + rng.range_f32(-ang_err, ang_err)).clamp(
+        -crate::rules::MAX_AIM_ANGLE_DEG,
+        crate::rules::MAX_AIM_ANGLE_DEG,
+    );
     best_plan.power01 =
         (best_plan.power01 * (1.0 + rng.range_f32(-pow_err, pow_err))).clamp(0.18, 0.90);
     best_plan

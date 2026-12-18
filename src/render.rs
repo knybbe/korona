@@ -4,14 +4,17 @@
 
 use crate::physics::{
     pocket_cutout_start, BodyState, PocketDropEvent, BASELINE_HALF_SPAN, BASELINE_OFFSET,
-    CENTER_CIRCLE_R, CUE_BUTT_R, CUE_LENGTH, CUE_TIP_R, DISC_HEIGHT, DISC_HOLE_R, HALF_PLAY,
-    MOLO_HEIGHT, MOLO_HOLE_R, POCKETS, POCKET_COORD, RAIL_HEIGHT, RAIL_THICKNESS, R_DISC, R_MOLO,
-    R_POCKET,
+    CENTER_CIRCLE_R, CUE_BUTT_R, CUE_TIP_R, DISC_HEIGHT, DISC_HOLE_R, HALF_PLAY, MOLO_HEIGHT,
+    MOLO_HOLE_R, POCKETS, POCKET_COORD, RAIL_HEIGHT, RAIL_THICKNESS, R_DISC, R_MOLO, R_POCKET,
 };
-use crate::rules::{MatchPhase, MatchState, PieceColor, Seat};
-use macroquad::camera::{set_camera, set_default_camera, Camera, Camera3D, Projection};
+use crate::rules::{MatchPhase, MatchState, PieceColor, Seat, MIN_SHOT_POWER};
+
+/// Visual length of the rendered birch cue stick (`0.19 m`) so the entire stick at 100% pull
+/// fits cleanly inside `360x780` portrait without clipping at baseline ends or +/-80 deg angles.
+pub const VISUAL_CUE_LEN: f32 = 0.19;
+use macroquad::camera::{set_camera, set_default_camera, Camera3D, Projection};
 use macroquad::color::Color;
-use macroquad::math::{vec2, vec3, vec4, Vec2, Vec3};
+use macroquad::math::{vec2, vec3, vec4, Mat4, Vec2, Vec3};
 use macroquad::models::{draw_mesh, Mesh, Vertex};
 use macroquad::window::{clear_background, screen_height, screen_width};
 use std::f32::consts::{PI, TAU};
@@ -86,32 +89,39 @@ impl Default for BoardCamera {
             current_yaw: 0.0,
             camera3d: Camera3D::default(),
         };
-        s.rebuild_camera(Seat::South, true, 0.0);
+        s.rebuild_camera_for_viewport(Seat::South, true, 0.0, 1100.0, 780.0);
         s
     }
 }
 
 impl BoardCamera {
-    pub fn update(&mut self, active_seat: Seat, reduced_motion: bool, dt: f32) {
-        self.rebuild_camera(active_seat, reduced_motion, dt);
+    pub fn update(&mut self, target_seat: Seat, snap: bool, dt: f32) {
+        self.rebuild_camera_for_viewport(target_seat, snap, dt, screen_width(), screen_height());
     }
 
     pub fn snap_to_seat(&mut self, seat: Seat) {
         self.current_yaw = -seat.camera_angle_deg().to_radians();
-        self.rebuild_camera(seat, true, 0.0);
+        self.rebuild_camera_for_viewport(seat, true, 0.0, screen_width(), screen_height());
     }
 
     pub fn angle_deg(&self) -> f32 {
         (-self.current_yaw.to_degrees()).rem_euclid(360.0)
     }
 
-    fn rebuild_camera(&mut self, active_seat: Seat, reduced_motion: bool, dt: f32) {
-        let target_yaw = -active_seat.camera_angle_deg().to_radians();
-        if reduced_motion {
+    pub fn rebuild_camera_for_viewport(
+        &mut self,
+        target_seat: Seat,
+        snap: bool,
+        dt: f32,
+        raw_sw: f32,
+        raw_sh: f32,
+    ) {
+        let target_yaw = -target_seat.camera_angle_deg().to_radians();
+        if snap {
             self.current_yaw = target_yaw;
         } else {
             let mut diff = (target_yaw - self.current_yaw).rem_euclid(TAU);
-            if diff > PI {
+            if diff >= PI - 1e-5 {
                 diff -= TAU;
             }
             if diff.abs() < 0.0006 {
@@ -122,13 +132,13 @@ impl BoardCamera {
             }
         }
 
-        let sw = screen_width().max(240.0);
-        let sh = screen_height().max(240.0);
+        let sw = raw_sw.max(240.0);
+        let sh = raw_sh.max(240.0);
         let aspect = sw / sh;
         let compact_landscape = sh <= 450.0 && aspect > 1.35;
 
         let top_pad = if compact_landscape { 48.0 } else { 54.0 };
-        let bot_pad = if compact_landscape { 10.0 } else { 54.0 };
+        let bot_pad = if compact_landscape { 32.0 } else { 54.0 };
         let usable_v = ((sh - top_pad - bot_pad) / sh).clamp(0.45, 0.92);
 
         let elev_deg = if aspect < 0.65 {
@@ -143,19 +153,18 @@ impl BoardCamera {
         let tan_half = (fovy * 0.5).tan();
 
         // Ensure full 91.44 cm outer board + rails + active cue draw-back fit without clipping.
-        let d_vert = 0.52 / (tan_half * usable_v * 0.90) + 0.24;
-        // Portrait phones are width-bound: fill the width with a small margin.
+        let d_vert = 0.53 / (tan_half * usable_v * 0.90) + 0.25;
+        // Portrait phones are width-bound: keep full board + full-pull angled stick unclipped on 360x780.
         let d_horiz = if aspect < 0.65 {
-            0.50 / (tan_half * aspect * 0.97) + 0.06
+            0.555 / (tan_half * aspect * 0.96) + 0.08
         } else {
-            0.535 / (tan_half * aspect * 0.91) + 0.30
+            0.545 / (tan_half * aspect * 0.91) + 0.30
         };
         let dist = d_vert.max(d_horiz);
 
-        // Offset target slightly so the board sits centered between top HUD and bottom strip,
-        // with a small bias toward the active shooter's baseline for comfortable aiming.
+        // Offset target slightly so the board + shooter's cue stick sit centered between HUD bars.
         let vertical_bias = ((top_pad - bot_pad) / sh) * dist * tan_half * 0.85;
-        let near_bias = 0.022 + vertical_bias;
+        let near_bias = 0.040 + vertical_bias;
         let out_dir = vec3(self.current_yaw.sin(), 0.0, self.current_yaw.cos());
         let target = out_dir * near_bias + vec3(0.0, -0.004, 0.0);
 
@@ -177,14 +186,40 @@ impl BoardCamera {
         };
     }
 
+    fn view_proj_matrix(&self, sw: f32, sh: f32) -> Mat4 {
+        let aspect = self.camera3d.aspect.unwrap_or_else(|| sw / sh.max(1.0));
+        let proj = Mat4::perspective_rh_gl(
+            self.camera3d.fovy,
+            aspect,
+            self.camera3d.z_near,
+            self.camera3d.z_far,
+        );
+        let view = Mat4::look_at_rh(
+            self.camera3d.position,
+            self.camera3d.target,
+            self.camera3d.up,
+        );
+        proj * view
+    }
+
     /// Ray-cast a screen pixel coordinate `(px, py)` onto the horizontal board plane `Y = plane_y`.
     pub fn screen_to_board(&self, screen_pos: Vec2, plane_y: f32) -> Option<Vec2> {
-        let sw = screen_width().max(1.0);
-        let sh = screen_height().max(1.0);
+        self.screen_to_board_for_viewport(screen_pos, plane_y, screen_width(), screen_height())
+    }
+
+    pub fn screen_to_board_for_viewport(
+        &self,
+        screen_pos: Vec2,
+        plane_y: f32,
+        raw_sw: f32,
+        raw_sh: f32,
+    ) -> Option<Vec2> {
+        let sw = raw_sw.max(1.0);
+        let sh = raw_sh.max(1.0);
         let ndc_x = (screen_pos.x / sw) * 2.0 - 1.0;
         let ndc_y = 1.0 - (screen_pos.y / sh) * 2.0;
 
-        let inv = self.camera3d.matrix().inverse();
+        let inv = self.view_proj_matrix(sw, sh).inverse();
         let near_p = inv.project_point3(vec3(ndc_x, ndc_y, -1.0));
         let far_p = inv.project_point3(vec3(ndc_x, ndc_y, 1.0));
         let dir = far_p - near_p;
@@ -201,12 +236,27 @@ impl BoardCamera {
 
     /// Project a 2D board point `(x, y)` at height `plane_y` to logical screen pixels.
     pub fn board_to_screen(&self, board_pos: Vec2, plane_y: f32) -> Vec2 {
-        let sw = screen_width().max(1.0);
-        let sh = screen_height().max(1.0);
-        let clip = self
-            .camera3d
-            .matrix()
-            .project_point3(board_to_world3(board_pos, plane_y));
+        self.board_to_screen_for_viewport(board_pos, plane_y, screen_width(), screen_height())
+    }
+
+    pub fn board_to_screen_for_viewport(
+        &self,
+        board_pos: Vec2,
+        plane_y: f32,
+        raw_sw: f32,
+        raw_sh: f32,
+    ) -> Vec2 {
+        self.world3_to_screen_for_viewport(board_to_world3(board_pos, plane_y), raw_sw, raw_sh)
+    }
+
+    pub fn world3_to_screen(&self, world_pos: Vec3) -> Vec2 {
+        self.world3_to_screen_for_viewport(world_pos, screen_width(), screen_height())
+    }
+
+    pub fn world3_to_screen_for_viewport(&self, world_pos: Vec3, raw_sw: f32, raw_sh: f32) -> Vec2 {
+        let sw = raw_sw.max(1.0);
+        let sh = raw_sh.max(1.0);
+        let clip = self.view_proj_matrix(sw, sh).project_point3(world_pos);
         vec2((clip.x * 0.5 + 0.5) * sw, (0.5 - clip.y * 0.5) * sh)
     }
 }
@@ -221,13 +271,41 @@ struct ActiveDropAnim {
 
 #[derive(Clone, Copy, Debug)]
 pub struct AimVisual<'a> {
-    pub show_cue: bool,
+    pub show_stick: bool,
+    pub show_aim: bool,
+    pub aim_clamped: bool,
     pub aim_angle_deg: f32,
     pub power01: f32,
-    pub cancelled: bool,
     pub show_slide_arrows: bool,
     pub strike_flash_t: f32,
     pub state: &'a MatchState,
+}
+
+/// Compute 3D world-space `(tip, butt)` endpoints of the cue stick behind the active molo.
+pub fn cue_stick_world_endpoints(
+    state: &MatchState,
+    aim_angle_deg: f32,
+    power01: f32,
+    aiming: bool,
+    strike_flash_t: f32,
+) -> (Vec3, Vec3) {
+    let dir2 = state.aim_direction_for(aim_angle_deg);
+    let dir3 = vec3(dir2.x, 0.0, -dir2.y).normalize();
+
+    let pull = if strike_flash_t > 0.0 {
+        0.003 + strike_flash_t * 0.04
+    } else if aiming {
+        0.008 + power01.clamp(0.0, 1.0) * 0.072
+    } else {
+        0.008
+    };
+
+    // Tilt the birch cue stick upward at 16 deg behind the molo so it clears the 20 mm rail.
+    let tilt = 16.0_f32.to_radians();
+    let back3 = (-dir3 * tilt.cos() + vec3(0.0, tilt.sin(), 0.0)).normalize();
+    let tip = board_to_world3(state.world.molo.pos, MOLO_HEIGHT * 0.58) - dir3 * (R_MOLO + pull);
+    let butt = tip + back3 * VISUAL_CUE_LEN;
+    (tip, butt)
 }
 
 pub struct BoardRenderer {
@@ -367,8 +445,8 @@ impl BoardRenderer {
         let seat = state.active_seat;
 
         // Glowing active baseline track (`[-0.255 .. +0.255]` at `local_y = -0.315`).
-        let glow_col = if aim.cancelled {
-            rgba(198, 40, 40, 75)
+        let glow_col = if aim.show_aim && aim.aim_clamped {
+            rgba(232, 138, 8, 92)
         } else {
             rgba(214, 118, 24, 72)
         };
@@ -398,12 +476,16 @@ impl BoardRenderer {
         }
 
         // Dotted forward aim line + power gauge arc around molo when aiming.
-        if aim.show_cue && state.world.molo.visible && !aim.cancelled {
+        if aim.show_aim && state.world.molo.visible {
             let molo_pos = state.world.molo.pos;
             let dir = state.aim_direction_for(aim.aim_angle_deg);
             let max_trace = trace_aim_distance(state, molo_pos, dir);
 
-            let line_col = rgba(62, 36, 18, 170);
+            let line_col = if aim.aim_clamped {
+                rgba(232, 138, 8, 235)
+            } else {
+                rgba(62, 36, 18, 178)
+            };
             let mut s = R_MOLO + 0.010;
             let dash = 0.018;
             let gap = 0.013;
@@ -412,12 +494,17 @@ impl BoardRenderer {
                 if e > s + 0.003 {
                     let a = molo_pos + dir * s;
                     let b = molo_pos + dir * e;
-                    push_ribbon_2d(batch.current(), a, b, 0.0028, 0.0009, line_col);
+                    push_ribbon_2d(batch.current(), a, b, 0.0030, 0.0009, line_col);
                 }
                 s += dash + gap;
             }
 
             // Target ghost ring at contact distance.
+            let ring_col = if aim.aim_clamped {
+                rgba(232, 138, 8, 225)
+            } else {
+                rgba(198, 40, 40, 145)
+            };
             let end_pt = molo_pos + dir * max_trace;
             push_flat_ring_2d(
                 batch.current(),
@@ -426,11 +513,11 @@ impl BoardRenderer {
                 R_MOLO * 0.56,
                 0.00095,
                 20,
-                rgba(198, 40, 40, 145),
+                ring_col,
             );
 
             // Power arc behind the molo (`0..100%` fills from warm gold to vermilion).
-            if aim.power01 > 0.02 {
+            if aim.power01 >= MIN_SHOT_POWER {
                 let p_col = mix_color(
                     rgba(218, 148, 24, 195),
                     rgba(198, 40, 40, 220),
@@ -541,48 +628,40 @@ impl BoardRenderer {
     fn build_cue_stick(&mut self, batch: &mut MeshBatch, aim: &AimVisual<'_>) {
         let state = aim.state;
         let show_strike = aim.strike_flash_t > 0.0;
-        if (!aim.show_cue && !show_strike) || !state.world.molo.visible {
+        if (!aim.show_stick && !show_strike) || !state.world.molo.visible {
             return;
         }
 
-        let dir2 = state.aim_direction_for(aim.aim_angle_deg);
-        let dir3 = vec3(dir2.x, 0.0, -dir2.y).normalize();
+        let (tip_center, butt_center) = cue_stick_world_endpoints(
+            state,
+            aim.aim_angle_deg,
+            aim.power01,
+            aim.show_aim,
+            aim.strike_flash_t,
+        );
+        let back3 = (butt_center - tip_center).normalize_or_zero();
+        let len = VISUAL_CUE_LEN;
 
-        // Cue pulls back proportionally to power, then snaps forward cleanly on strike.
-        let pull = if show_strike {
-            0.004 + aim.strike_flash_t * 0.05
-        } else if aim.cancelled {
-            0.020
-        } else {
-            0.014 + aim.power01.clamp(0.0, 1.0) * 0.135
-        };
-
-        // Tilt the 98 cm birch cue stick upward at ~10.5° behind the molo so it clears the rail.
-        let tilt = 10.5_f32.to_radians();
-        let back3 = (-dir3 * tilt.cos() + vec3(0.0, tilt.sin(), 0.0)).normalize();
-        let tip_center =
-            board_to_world3(state.world.molo.pos, MOLO_HEIGHT * 0.58) - dir3 * (R_MOLO + pull);
-
-        // Segment 1: Dark leather tip (`0 .. 8 mm`)
+        // Segment 1: Dark leather tip
         let p0 = tip_center;
-        let p1 = tip_center + back3 * 0.008;
-        // Segment 2: Ivory ferrule (`8 .. 22 mm`)
-        let p2 = tip_center + back3 * 0.022;
-        // Segment 3: Varnished birch tapered shaft (`22 .. 680 mm`)
-        let p3 = tip_center + back3 * 0.680;
-        // Segment 4: Retro 1970s vermilion lacquer band (`680 .. 730 mm`)
-        let p4 = tip_center + back3 * 0.730;
-        // Segment 5: Stained walnut/ebony butt (`730 .. 980 mm`)
-        let p5 = tip_center + back3 * CUE_LENGTH;
+        let p1 = tip_center + back3 * (len * 0.025);
+        // Segment 2: Ivory ferrule
+        let p2 = tip_center + back3 * (len * 0.060);
+        // Segment 3: Varnished birch tapered shaft
+        let p3 = tip_center + back3 * (len * 0.690);
+        // Segment 4: Retro 1970s vermilion lacquer band
+        let p4 = tip_center + back3 * (len * 0.750);
+        // Segment 5: Stained walnut/ebony butt
+        let p5 = butt_center;
 
-        let r_at = |d: f32| CUE_TIP_R + (CUE_BUTT_R - CUE_TIP_R) * (d / CUE_LENGTH);
+        let r_at = |frac: f32| CUE_TIP_R + (CUE_BUTT_R - CUE_TIP_R) * frac;
 
         push_tapered_tube(
             batch.current(),
             p0,
             p1,
             r_at(0.0),
-            r_at(0.008),
+            r_at(0.025),
             10,
             rgb(56, 36, 22),
             true,
@@ -592,8 +671,8 @@ impl BoardRenderer {
             batch.current(),
             p1,
             p2,
-            r_at(0.008),
-            r_at(0.022),
+            r_at(0.025),
+            r_at(0.060),
             10,
             rgb(242, 233, 210),
             false,
@@ -603,8 +682,8 @@ impl BoardRenderer {
             batch.current(),
             p2,
             p3,
-            r_at(0.022),
-            r_at(0.680),
+            r_at(0.060),
+            r_at(0.690),
             10,
             rgb(225, 186, 122),
             false,
@@ -614,8 +693,8 @@ impl BoardRenderer {
             batch.current(),
             p3,
             p4,
-            r_at(0.680),
-            r_at(0.730),
+            r_at(0.690),
+            r_at(0.750),
             10,
             rgb(186, 42, 36),
             false,
@@ -625,8 +704,8 @@ impl BoardRenderer {
             batch.current(),
             p4,
             p5,
-            r_at(0.730),
-            r_at(CUE_LENGTH),
+            r_at(0.750),
+            r_at(1.0),
             10,
             rgb(54, 35, 22),
             false,
@@ -1447,4 +1526,44 @@ fn push_quad_3d(mesh: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: Colo
     }
     mesh.indices
         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::MatchConfig;
+
+    #[test]
+    fn stick_and_aim_fit_viewport_360x780_at_full_pull() {
+        let mut state = MatchState::new(MatchConfig::default());
+        state.skip_teikkaus();
+        let mut cam = BoardCamera::default();
+        let (sw, sh) = (360.0_f32, 780.0_f32);
+        cam.rebuild_camera_for_viewport(Seat::South, true, 0.0, sw, sh);
+
+        for norm_x in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
+            state.place_molo_norm(norm_x);
+            let molo_s = cam.board_to_screen_for_viewport(state.world.molo.pos, MOLO_HEIGHT * 0.5, sw, sh);
+            assert!(
+                molo_s.x >= 8.0 && molo_s.x <= sw - 8.0 && molo_s.y >= 54.0 && molo_s.y <= sh - 54.0,
+                "molo clipped at norm_x={norm_x}: {molo_s:?}"
+            );
+
+            for ang in [-80.0_f32, -45.0, 0.0, 45.0, 80.0] {
+                let (tip3, butt3) = cue_stick_world_endpoints(&state, ang, 1.0, true, 0.0);
+                let tip_s = cam.world3_to_screen_for_viewport(tip3, sw, sh);
+                let butt_s = cam.world3_to_screen_for_viewport(butt3, sw, sh);
+                let dir = state.aim_direction_for(ang);
+                let end2 = state.world.molo.pos + dir * trace_aim_distance(&state, state.world.molo.pos, dir);
+                let end_s = cam.board_to_screen_for_viewport(end2, 0.001, sw, sh);
+
+                for (label, pt) in [("tip", tip_s), ("butt", butt_s), ("aim_end", end_s)] {
+                    assert!(
+                        pt.x >= 2.0 && pt.x <= sw - 2.0 && pt.y >= 50.0 && pt.y <= sh - 50.0,
+                        "{label} clipped on 360x780 at norm_x={norm_x}, ang={ang}: {pt:?}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -40,6 +40,7 @@ pub const MOLO_HEIGHT: f32 = 0.015;
 pub const MOLO_HOLE_R: f32 = 0.005;
 
 /// Cue stick (`maila`) length (`0.98 m`) and tapered radii (`Ø14 mm` butt -> `Ø7 mm` tip).
+#[allow(dead_code)]
 pub const CUE_LENGTH: f32 = 0.98;
 pub const CUE_BUTT_R: f32 = 0.007;
 pub const CUE_TIP_R: f32 = 0.0035;

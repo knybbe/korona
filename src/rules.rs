@@ -303,12 +303,40 @@ impl PieceColor {
     }
 }
 
+pub const MAX_AIM_ANGLE_DEG: f32 = 80.0;
+pub const MIN_SHOT_POWER: f32 = 0.05;
+pub const FULL_PULL_SCREEN_FRAC: f32 = 0.35;
+
+/// Compute forward-clamped aim angle (`[-80°, +80°]`) and whether clamping occurred
+/// from a local-space pull vector (`molo_local - finger_local`, where `+Y` is straight forward).
+pub fn clamp_aim_from_pull_local(pull_local: Vec2, fallback_deg: f32) -> (f32, bool) {
+    if pull_local.length_squared() < 1e-8 {
+        let clamped = fallback_deg.clamp(-MAX_AIM_ANGLE_DEG, MAX_AIM_ANGLE_DEG);
+        return (clamped, fallback_deg.abs() > MAX_AIM_ANGLE_DEG);
+    }
+    let raw_deg = pull_local.x.atan2(pull_local.y).to_degrees();
+    let clamped = raw_deg.clamp(-MAX_AIM_ANGLE_DEG, MAX_AIM_ANGLE_DEG);
+    (clamped, raw_deg.abs() > MAX_AIM_ANGLE_DEG)
+}
+
+/// Map screen pull-back distance (`finger -> molo` in logical px) to `0.0..=1.0` over `35%` of `min(w, h)`.
+pub fn power_from_pullback_px(pull_dist_px: f32, screen_w: f32, screen_h: f32) -> f32 {
+    let full_span = (screen_w.min(screen_h) * FULL_PULL_SCREEN_FRAC).max(1.0);
+    (pull_dist_px.max(0.0) / full_span).clamp(0.0, 1.0)
+}
+
+/// Releases below 5% power abort the shot instead of firing.
+pub fn is_release_cancelled(power01: f32) -> bool {
+    power01 < MIN_SHOT_POWER
+}
+
 #[derive(Clone, Debug)]
 pub struct MatchConfig {
     pub mode: GameMode,
     pub seat_human: [bool; 4],
     pub ai_difficulty: AiDifficulty,
     pub physics_preset: PhysicsPreset,
+    pub rotate_to_shooter: bool,
 }
 
 impl Default for MatchConfig {
@@ -319,6 +347,7 @@ impl Default for MatchConfig {
             seat_human: mode.default_human_seats(),
             ai_difficulty: AiDifficulty::Normal,
             physics_preset: PhysicsPreset::Realistic,
+            rotate_to_shooter: true,
         }
     }
 }
@@ -326,6 +355,37 @@ impl Default for MatchConfig {
 impl MatchConfig {
     pub fn is_human(&self, seat: Seat) -> bool {
         self.seat_human[seat as usize]
+    }
+
+    pub fn first_human_seat(&self) -> Option<Seat> {
+        self.mode
+            .active_seats()
+            .iter()
+            .copied()
+            .find(|&s| self.is_human(s))
+    }
+
+    /// True when human players sit on two or more distinct competing sides/teams (pass-and-play).
+    pub fn humans_on_multiple_sides(&self) -> bool {
+        let mut side_mask = 0u8;
+        for &s in self.mode.active_seats() {
+            if self.is_human(s) {
+                side_mask |= 1 << self.mode.seat_side(s);
+            }
+        }
+        side_mask.count_ones() >= 2
+    }
+
+    /// Determine which seat the 3D camera should face.
+    /// - Fixed on the human's side whenever all humans are on one side/team (including AI turns).
+    /// - In multi-side pass-and-play, eases to `active_seat` when `rotate_to_shooter` is On,
+    ///   or stays fixed on the first human's seat when Off.
+    pub fn camera_target_seat(&self, active_seat: Seat) -> Seat {
+        if self.humans_on_multiple_sides() && self.rotate_to_shooter {
+            active_seat
+        } else {
+            self.first_human_seat().unwrap_or(Seat::South)
+        }
     }
 }
 
@@ -828,9 +888,9 @@ impl MatchState {
     }
 
     /// Returns world-space unit aim direction for `angle_deg` (`0°` = straight forward, `+` = right).
-    /// Strictly clamps angle to `[-85°, +85°]` so forward velocity component is always `> 0`.
+    /// Strictly clamps angle to `[-80°, +80°]` so forward velocity component is always `> 0`.
     pub fn aim_direction_for(&self, angle_deg: f32) -> Vec2 {
-        let clamped_deg = angle_deg.clamp(-85.0, 85.0);
+        let clamped_deg = angle_deg.clamp(-MAX_AIM_ANGLE_DEG, MAX_AIM_ANGLE_DEG);
         let rad = clamped_deg.to_radians();
         let local_dir = vec2(rad.sin(), rad.cos());
         self.active_seat.local_to_world(local_dir).normalize()
@@ -863,13 +923,25 @@ impl MatchState {
         Ok(())
     }
 
-    /// Execute a stroke parameterized by `angle_deg` (`-85..+85`) and `power01` (`0..1`).
+    /// Execute a stroke parameterized by `angle_deg` (`-80..+80`) and `power01` (`0..1`).
     pub fn execute_shot_polar(&mut self, angle_deg: f32, power01: f32) -> Result<(), &'static str> {
-        self.aim_angle_deg = angle_deg.clamp(-85.0, 85.0);
-        self.aim_power = power01.clamp(0.05, 1.0);
+        self.aim_angle_deg = angle_deg.clamp(-MAX_AIM_ANGLE_DEG, MAX_AIM_ANGLE_DEG);
+        self.aim_power = power01.clamp(MIN_SHOT_POWER, 1.0);
         let dir = self.aim_direction_for(self.aim_angle_deg);
         let speed = self.aim_power * self.config.physics_preset.params().v_max;
         self.execute_shot_world(dir * speed)
+    }
+
+    /// Release an aimed pull-back shot: cancels without firing if `power01 < 0.05`.
+    pub fn release_aimed_shot(&mut self, angle_deg: f32, power01: f32) -> bool {
+        if is_release_cancelled(power01) {
+            return false;
+        }
+        self.execute_shot_polar(angle_deg, power01).is_ok()
+    }
+
+    pub fn camera_target_seat(&self) -> Seat {
+        self.config.camera_target_seat(self.active_seat)
     }
 
     fn snapshot_pre_shot_pimea(&mut self) {
@@ -2005,5 +2077,169 @@ mod tests {
         m2.execute_shot_world(dir2 * 2.15).unwrap();
         m2.settle_immediately();
         assert_eq!(m2.uusinta, UusintaTier::Four, "expected Uusinta when second player pockets both last pieces");
+    }
+
+    #[test]
+    fn camera_fixed_when_humans_one_side() {
+        // 1. 2P vs AI (South human, North AI): camera stays fixed on South across AI turns.
+        let mut cfg = MatchConfig::default();
+        cfg.seat_human = [true, false, false, false];
+        cfg.rotate_to_shooter = true;
+        assert!(!cfg.humans_on_multiple_sides());
+
+        let mut m = MatchState::new(cfg);
+        m.skip_teikkaus();
+        assert_eq!(m.active_seat, Seat::South);
+        assert_eq!(m.camera_target_seat(), Seat::South);
+
+        // South misses -> turn advances to North (AI): molo moves to North's baseline, camera stays South!
+        m.place_molo_norm(-0.85);
+        m.execute_shot_world(vec2(0.0, 0.6)).unwrap();
+        m.settle_immediately();
+        assert_eq!(m.active_seat, Seat::North);
+        assert_eq!(m.camera_target_seat(), Seat::South);
+        assert!(
+            (m.world.molo.pos.y - BASELINE_OFFSET).abs() < 1e-4,
+            "molo must sit on active AI shooter's North baseline"
+        );
+
+        let mut cam = crate::render::BoardCamera::default();
+        cam.rebuild_camera_for_viewport(m.camera_target_seat(), false, 0.25, 360.0, 780.0);
+        assert!(cam.angle_deg().abs() < 1e-3);
+
+        // 2. 2P vs AI with human on North: fixed on North all game.
+        let cfg_n = MatchConfig {
+            mode: GameMode::TwoPlayer,
+            seat_human: [false, false, true, false],
+            ..MatchConfig::default()
+        };
+        assert!(!cfg_n.humans_on_multiple_sides());
+        assert_eq!(cfg_n.camera_target_seat(Seat::South), Seat::North);
+        assert_eq!(cfg_n.camera_target_seat(Seat::North), Seat::North);
+
+        // 3. 4P Partners with humans on one team only (South + North on Team Red): fixed on South.
+        let cfg_team = MatchConfig {
+            mode: GameMode::FourPartners,
+            seat_human: [true, false, true, false],
+            ..MatchConfig::default()
+        };
+        assert!(!cfg_team.humans_on_multiple_sides());
+        for seat in Seat::ALL {
+            assert_eq!(cfg_team.camera_target_seat(seat), Seat::South);
+        }
+
+        // 4. 4P FFA with a single human at East: fixed on East across all seats.
+        let cfg_ffa = MatchConfig {
+            mode: GameMode::FourFfa,
+            seat_human: [false, false, false, true],
+            ..MatchConfig::default()
+        };
+        assert!(!cfg_ffa.humans_on_multiple_sides());
+        for seat in Seat::ALL {
+            assert_eq!(cfg_ffa.camera_target_seat(seat), Seat::East);
+        }
+    }
+
+    #[test]
+    fn rotate_toggle_respected() {
+        let mut cfg = MatchConfig {
+            mode: GameMode::TwoPlayer,
+            seat_human: [true, false, true, false],
+            rotate_to_shooter: true,
+            ..MatchConfig::default()
+        };
+        assert!(cfg.humans_on_multiple_sides());
+
+        // Rotate On: tracks active shooter and eases smoothly.
+        assert_eq!(cfg.camera_target_seat(Seat::South), Seat::South);
+        assert_eq!(cfg.camera_target_seat(Seat::North), Seat::North);
+
+        let mut cam = crate::render::BoardCamera::default();
+        cam.rebuild_camera_for_viewport(cfg.camera_target_seat(Seat::South), true, 0.0, 360.0, 780.0);
+        assert!(cam.angle_deg().abs() < 1e-3);
+        cam.rebuild_camera_for_viewport(cfg.camera_target_seat(Seat::North), false, 0.1, 360.0, 780.0);
+        assert!(cam.angle_deg() > 5.0 && cam.angle_deg() < 175.0, "expected smooth ease toward North");
+        cam.rebuild_camera_for_viewport(cfg.camera_target_seat(Seat::North), true, 0.0, 360.0, 780.0);
+        assert!((cam.angle_deg() - 180.0).abs() < 1e-3);
+
+        // Rotate Off: fixed on first human's side regardless of active shooter.
+        cfg.rotate_to_shooter = false;
+        assert_eq!(cfg.camera_target_seat(Seat::South), Seat::South);
+        assert_eq!(cfg.camera_target_seat(Seat::North), Seat::South);
+
+        let cfg_4p = MatchConfig {
+            mode: GameMode::FourFfa,
+            seat_human: [false, true, false, true],
+            rotate_to_shooter: false,
+            ..MatchConfig::default()
+        };
+        assert!(cfg_4p.humans_on_multiple_sides());
+        for seat in Seat::ALL {
+            assert_eq!(cfg_4p.camera_target_seat(seat), Seat::West);
+        }
+    }
+
+    #[test]
+    fn aim_clamped_forward() {
+        let (a0, c0) = clamp_aim_from_pull_local(vec2(0.0, 0.15), 0.0);
+        assert!((a0 - 0.0).abs() < 1e-4 && !c0);
+
+        let (a45, c45) = clamp_aim_from_pull_local(vec2(0.12, 0.12), 0.0);
+        assert!((a45 - 45.0).abs() < 1e-3 && !c45);
+
+        // Exceeding +/-80 deg clamps to +/-80 deg and sets `clamped = true`.
+        let rad86 = 86.0_f32.to_radians();
+        let (a_hi, c_hi) = clamp_aim_from_pull_local(vec2(rad86.sin(), rad86.cos()), 0.0);
+        assert!((a_hi - 80.0).abs() < 1e-4 && c_hi);
+
+        let (a_lo, c_lo) = clamp_aim_from_pull_local(vec2(-rad86.sin(), rad86.cos()), 0.0);
+        assert!((a_lo - (-80.0)).abs() < 1e-4 && c_lo);
+
+        // Backward pull vector (`y < 0`) also clamps cleanly to +/-80 deg forward.
+        let (a_back_r, c_back_r) = clamp_aim_from_pull_local(vec2(0.10, -0.15), 0.0);
+        assert!((a_back_r - 80.0).abs() < 1e-4 && c_back_r);
+        let (a_back_l, c_back_l) = clamp_aim_from_pull_local(vec2(-0.10, -0.15), 0.0);
+        assert!((a_back_l - (-80.0)).abs() < 1e-4 && c_back_l);
+
+        // World aim direction always retains strictly positive forward component for every seat.
+        let mut m = new_2p_play();
+        let min_fwd = 80.0_f32.to_radians().cos() - 1e-4;
+        for seat in Seat::ALL {
+            m.active_seat = seat;
+            for raw in [-160.0_f32, -85.0, -80.0, 0.0, 80.0, 85.0, 160.0] {
+                let dir = m.aim_direction_for(raw);
+                let local = seat.world_to_local(dir);
+                assert!(local.y >= min_fwd, "seat {seat:?} raw {raw} produced local {local:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn release_below_threshold_cancels() {
+        let mut m = new_2p_play();
+        assert!(!m.release_aimed_shot(0.0, 0.0));
+        assert!(!m.release_aimed_shot(18.0, 0.049));
+        assert_eq!(m.shot_count, 0);
+        assert_eq!(m.phase, MatchPhase::Aim);
+        assert_eq!(m.world.molo.vel, Vec2::ZERO);
+
+        // Release at >= 5% power executes the shot.
+        assert!(m.release_aimed_shot(12.0, 0.05));
+        assert_eq!(m.shot_count, 1);
+        assert_eq!(m.phase, MatchPhase::Moving);
+        assert!(m.world.molo.vel.y > 0.0);
+    }
+
+    #[test]
+    fn power_maps_from_pullback() {
+        // 360x780 portrait: full span = 35% of 360 = 126 px.
+        assert_eq!(power_from_pullback_px(0.0, 360.0, 780.0), 0.0);
+        assert!((power_from_pullback_px(63.0, 360.0, 780.0) - 0.5).abs() < 1e-4);
+        assert!((power_from_pullback_px(126.0, 360.0, 780.0) - 1.0).abs() < 1e-4);
+        assert_eq!(power_from_pullback_px(220.0, 360.0, 780.0), 1.0);
+
+        // 844x390 landscape: full span = 35% of 390 = 136.5 px.
+        assert!((power_from_pullback_px(136.5 * 0.25, 844.0, 390.0) - 0.25).abs() < 1e-4);
+        assert!((power_from_pullback_px(136.5, 844.0, 390.0) - 1.0).abs() < 1e-4);
     }
 }

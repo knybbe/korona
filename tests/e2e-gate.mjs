@@ -2,10 +2,15 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-const { chromium } = createRequire("/workspace/saaristo/tests/e2e/package.json")("playwright");
+import { fileURLToPath } from "node:url";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const pwPkg = fs.existsSync("/workspace/saaristo/tests/e2e/package.json")
+  ? "/workspace/saaristo/tests/e2e/package.json"
+  : path.resolve(__dirname, "../../saaristo/tests/e2e/package.json");
+const { chromium } = createRequire(pwPkg)("playwright");
 
-const SITE_DIR = process.env.SITE_DIR || "/workspace/korona/site";
-const OUT_DIR = process.env.OUT_DIR || "/workspace/korona/shots-010";
+const SITE_DIR = process.env.SITE_DIR || (fs.existsSync("/workspace/korona/site") ? "/workspace/korona/site" : path.resolve(__dirname, "../site"));
+const OUT_DIR = process.env.OUT_DIR || "/workspace/korona/shots-012";
 const LIVE_URL = process.env.LIVE_URL || "";
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -104,7 +109,7 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.0")) {
+        if (!badgeText || !badgeText.includes("v0.1.2")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
@@ -114,7 +119,7 @@ async function clickA11y(page, labelRegex) {
         await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-setup.png`) });
 
         // Click Play via a11y controls
-        const playClicked = await clickA11y(page, /Play/i);
+        const playClicked = await clickA11y(page, /Play Korona/i);
         if (!playClicked) errors.push("Play button not found");
         await page.waitForTimeout(350);
 
@@ -129,24 +134,97 @@ async function clickA11y(page, labelRegex) {
         const stAim = await getState(page);
         await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-board.png`) });
 
-        // First-five-minutes interactive checks on phone412 & desktop (both themes)
+        // Touch molo-drag + stick pull-back aiming + fixed camera vs AI on phone360 & phone412
         let shotWorked = true;
-        if (vp.name === "phone412" || vp.name === "desktop") {
-          await page.evaluate(() => {
-            window.__korona_debug.setSeed(42);
-            window.__korona_debug.moveMolo(0.18);
-          });
-          await page.waitForTimeout(200);
-          await page.evaluate(() => window.__korona_debug.shoot(3.0, 0.85));
-          await page.waitForTimeout(2400);
-          const stAfter = await getState(page);
-          if (!(stAfter.shotCount >= 1 || stAfter.phase !== stAim.phase || stAfter.activeSeat !== stAim.activeSeat)) {
+        if (vp.name === "phone360" || vp.name === "phone412") {
+          await page.evaluate(() => window.__korona_debug.setSeed(42));
+          await page.waitForTimeout(80);
+          const beforeDrag = await getState(page);
+          const mx0 = Math.round(vp.width * 0.5);
+          const my0 = Math.round(vp.height * 0.596);
+          const mx1 = mx0 + 48;
+
+          // 1. Drag molo sideways along baseline -> moloNormX changes
+          await page.evaluate(({ x0, y0, x1 }) => {
+            const c = document.getElementById("glcanvas");
+            const mk = (x, y) => new Touch({ identifier: 1, target: c, clientX: x, clientY: y, pageX: x, pageY: y });
+            c.dispatchEvent(new TouchEvent("touchstart", { touches: [mk(x0, y0)], changedTouches: [mk(x0, y0)], bubbles: true, cancelable: true }));
+            c.dispatchEvent(new TouchEvent("touchmove", { touches: [mk(x1, y0)], changedTouches: [mk(x1, y0)], bubbles: true, cancelable: true }));
+            c.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [mk(x1, y0)], bubbles: true, cancelable: true }));
+          }, { x0: mx0, y0: my0, x1: mx1 });
+          await page.waitForTimeout(120);
+          const afterDrag = await getState(page);
+          if (!(Math.abs(afterDrag.moloNormX - beforeDrag.moloNormX) > 0.08)) {
             shotWorked = false;
-            errors.push("Shot did not advance state: " + JSON.stringify(stAfter));
+            errors.push("Touch molo drag did not move moloNormX: " + JSON.stringify({ before: beforeDrag.moloNormX, after: afterDrag.moloNormX }));
+          }
+
+          // 2. Touch >= 44px behind molo, drag to pull back -> aiming === true, aimPower > 0
+          const grabY = my0 + 52;
+          const pullY = my0 + 124;
+          const pullX = mx1 - 14;
+          await page.evaluate(({ x0, y0, x1, y1 }) => {
+            const c = document.getElementById("glcanvas");
+            const mk = (x, y) => new Touch({ identifier: 2, target: c, clientX: x, clientY: y, pageX: x, pageY: y });
+            c.dispatchEvent(new TouchEvent("touchstart", { touches: [mk(x0, y0)], changedTouches: [mk(x0, y0)], bubbles: true, cancelable: true }));
+            c.dispatchEvent(new TouchEvent("touchmove", { touches: [mk(x1, y1)], changedTouches: [mk(x1, y1)], bubbles: true, cancelable: true }));
+          }, { x0: mx1, y0: grabY, x1: pullX, y1: pullY });
+          await page.waitForTimeout(120);
+          const duringPull = await getState(page);
+          if (!duringPull.aiming || !(duringPull.aimPower > 0.3) || typeof duringPull.aimAngleDeg !== "number") {
+            shotWorked = false;
+            errors.push("Stick pull-back did not report aiming state: " + JSON.stringify(duringPull));
+          }
+          await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-pullback.png`) });
+
+          // 3. Release -> shotCount increments, and vs AI cameraAngle stays 0 across AI turn
+          await page.evaluate(({ x1, y1 }) => {
+            const c = document.getElementById("glcanvas");
+            const mk = (x, y) => new Touch({ identifier: 2, target: c, clientX: x, clientY: y, pageX: x, pageY: y });
+            c.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [mk(x1, y1)], bubbles: true, cancelable: true }));
+          }, { x1: pullX, y1: pullY });
+
+          let sawAiTurn = false;
+          for (let step = 0; step < 12; step++) {
+            await page.waitForTimeout(250);
+            const st = await getState(page);
+            if (st.activeSeat === 2) sawAiTurn = true;
+            if (Math.abs(st.cameraAngle) > 0.1) {
+              shotWorked = false;
+              errors.push("Camera rotated during 2P vs AI: " + JSON.stringify(st));
+              break;
+            }
+          }
+          const stAfter = await getState(page);
+          if (!(stAfter.shotCount >= 1)) {
+            shotWorked = false;
+            errors.push("Touch release did not fire shot: " + JSON.stringify(stAfter));
+          }
+          if (!sawAiTurn && stAfter.shotCount < 2) {
+            // Even if human pocketed and kept turn, shotCount >= 1 and cameraAngle == 0 verified.
           }
           await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-aftershot.png`) });
+        }
 
-          // Open Rules
+        // Desktop debug flow + Rules overlay checks on phone412 & desktop
+        if (vp.name === "phone412" || vp.name === "desktop") {
+          if (vp.name === "desktop") {
+            await page.evaluate(() => {
+              window.__korona_debug.setSeed(42);
+              window.__korona_debug.moveMolo(0.18);
+            });
+            await page.waitForTimeout(200);
+            await page.evaluate(() => window.__korona_debug.shoot(3.0, 0.85));
+            await page.waitForTimeout(2400);
+            const stAfter = await getState(page);
+            if (!(stAfter.shotCount >= 1)) {
+              shotWorked = false;
+              errors.push("Shot did not advance state: " + JSON.stringify(stAfter));
+            }
+            await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-aftershot.png`) });
+          }
+
+          // Open Rules and verify no "swipe" text appears
           await page.evaluate(() => window.__korona_debug.openRules());
           await page.waitForTimeout(350);
           await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-rules.png`) });

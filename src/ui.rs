@@ -5,6 +5,7 @@ use crate::physics::PhysicsPreset;
 use crate::platform::push_json_str;
 use crate::rules::{
     AiDifficulty, BannerTone, GameMode, MatchConfig, MatchPhase, MatchState, PieceColor, Seat,
+    MIN_SHOT_POWER,
 };
 use macroquad::color::Color;
 use macroquad::math::{vec2, Rect, Vec2};
@@ -40,6 +41,8 @@ pub enum UiAction {
     SkipTeikkaus,
     PlayAgain,
     KeyboardShoot,
+    SetRotateToShooter(bool),
+    CancelAim,
 }
 
 impl UiAction {
@@ -77,6 +80,8 @@ impl UiAction {
             UiAction::SkipTeikkaus => (10, 0),
             UiAction::PlayAgain => (11, 0),
             UiAction::KeyboardShoot => (12, 0),
+            UiAction::SetRotateToShooter(on) => (13, if on { 1 } else { 0 }),
+            UiAction::CancelAim => (14, 0),
         }
     }
 
@@ -106,6 +111,8 @@ impl UiAction {
             10 => Some(UiAction::SkipTeikkaus),
             11 => Some(UiAction::PlayAgain),
             12 => Some(UiAction::KeyboardShoot),
+            13 => Some(UiAction::SetRotateToShooter(arg != 0)),
+            14 => Some(UiAction::CancelAim),
             _ => None,
         }
     }
@@ -213,7 +220,7 @@ const RULES_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "Controls",
-        "Touch / Mouse: Drag the molo sideways on your baseline, then swipe forward through the molo to aim and shoot (drag back below the line to cancel; desktop mouse can also pull back behind the molo). Keyboard: A/D or Left/Right slide baseline (Shift fine), Q/E aim, W/S power, Space/Enter shoot, H rules, M mute, N setup, Esc close.",
+        "Touch / Mouse: Drag the molo sideways on your baseline to place it, then touch the cue stick (or anywhere behind the molo) and pull back to aim and set power. Release to shoot; pull under 5% power or tap Cancel to abort. Aim is clamped to +/-80 deg forward. Keyboard: A/D or Left/Right move molo, Q/E aim (Shift = fine 0.25 deg), W/S power, Space/Enter shoot, Esc cancel/close, H rules, M mute, N setup.",
     ),
 ];
 
@@ -223,9 +230,12 @@ pub struct UiContext<'a> {
     pub overlay: Overlay,
     pub muted: bool,
     pub dark_mode: bool,
-    pub live_power: Option<f32>,
+    pub aiming: bool,
+    pub aim_clamped: bool,
+    pub aim_power: f32,
     pub show_power_bar: bool,
-    pub shot_cancelled: bool,
+    pub over_cancel: bool,
+    pub molo_screen: Option<Vec2>,
     pub hover_pos: Option<Vec2>,
     pub focused_action: Option<(i32, i32)>,
 }
@@ -236,6 +246,7 @@ pub struct UiSystem {
     pub rules_scroll: f32,
     pub rules_max_scroll: f32,
     pub rules_body_rect: Option<Rect>,
+    pub cancel_btn_rect: Option<Rect>,
     last_sync_sig: String,
     last_announced: String,
 }
@@ -275,9 +286,14 @@ impl UiSystem {
             rules_scroll: 0.0,
             rules_max_scroll: 0.0,
             rules_body_rect: None,
+            cancel_btn_rect: None,
             last_sync_sig: String::new(),
             last_announced: String::new(),
         }
+    }
+
+    pub fn is_over_cancel(&self, pt: Vec2) -> bool {
+        self.cancel_btn_rect.map(|r| r.contains(pt)).unwrap_or(false)
     }
 
     pub fn hit_test(&self, pt: Vec2) -> Option<UiAction> {
@@ -304,6 +320,7 @@ impl UiSystem {
     pub fn draw(&mut self, ctx: &UiContext<'_>) {
         self.hit_zones.clear();
         self.rules_body_rect = None;
+        self.cancel_btn_rect = None;
         let pal = Palette::for_theme(ctx.dark_mode);
         let modal_open = ctx.overlay != Overlay::None || ctx.state.phase == MatchPhase::GameOver;
 
@@ -464,36 +481,72 @@ impl UiSystem {
         }
     }
 
+    fn banner_message<'a>(&self, ctx: &'a UiContext<'a>, pal: &Palette) -> (&'a str, Color) {
+        let state = ctx.state;
+        if ctx.aiming {
+            if ctx.over_cancel {
+                ("Release to cancel shot", pal.amber)
+            } else if ctx.aim_clamped {
+                ("Forward shots only", pal.amber)
+            } else if ctx.aim_power < MIN_SHOT_POWER {
+                ("Pull back further to shoot (release cancels)", pal.muted)
+            } else {
+                ("Pull back for power, release to shoot", pal.text)
+            }
+        } else if state.phase == MatchPhase::Aim
+            && state.is_active_human()
+            && state.shot_count == 0
+            && state.teikkaus_results.is_empty()
+        {
+            ("Drag molo on line, pull stick back to shoot", pal.text)
+        } else {
+            let col = match state.banner_tone {
+                BannerTone::Good | BannerTone::Win => pal.good,
+                BannerTone::Warn => pal.amber,
+                BannerTone::Neutral => pal.text,
+            };
+            (state.status_text.as_str(), col)
+        }
+    }
+
     fn draw_bottom_or_side_strip(&mut self, ctx: &UiContext<'_>, pal: &Palette) {
         let sw = screen_width();
         let sh = screen_height();
         let compact_landscape = sh <= 450.0 && (sw / sh.max(1.0)) > 1.35;
         let state = ctx.state;
 
-        let status_msg = if ctx.shot_cancelled {
-            "Shot cancelled — swipe forward to shoot"
-        } else if state.phase == MatchPhase::Aim
-            && state.is_active_human()
-            && state.shot_count == 0
-            && state.teikkaus_results.is_empty()
-        {
-            "Drag molo on line, swipe forward to shoot"
-        } else {
-            state.status_text.as_str()
-        };
+        let (status_msg, status_col) = self.banner_message(ctx, pal);
+        let power = ctx.aim_power.clamp(0.0, 1.0);
+        let show_power = ctx.show_power_bar && (ctx.aiming || power > 0.01);
+        let pct_text = format!("{}%", (power * 100.0).round() as i32);
 
-        let status_col = if ctx.shot_cancelled {
-            pal.amber
-        } else {
-            match state.banner_tone {
-                BannerTone::Good | BannerTone::Win => pal.good,
-                BannerTone::Warn => pal.amber,
-                BannerTone::Neutral => pal.text,
+        // Floating numeric % + mini power bar next to the molo while human is aiming.
+        if ctx.aiming {
+            if let Some(ms) = ctx.molo_screen {
+                let bw = 54.0;
+                let bh = 24.0;
+                let bx = if ms.x > sw * 0.52 {
+                    (ms.x - 32.0 - bw).max(8.0)
+                } else {
+                    (ms.x + 32.0).min(sw - bw - 8.0)
+                };
+                let by = (ms.y - bh * 0.5).clamp(56.0, sh - 80.0);
+                let badge_r = Rect::new(bx, by, bw, bh);
+                draw_rounded_box(badge_r, 8.0, pal.hud_bg, Some(pal.card_border));
+                let pct_col = if power < MIN_SHOT_POWER || ctx.over_cancel {
+                    pal.amber
+                } else {
+                    pal.primary
+                };
+                self.draw_centered_text(
+                    &pct_text,
+                    Rect::new(bx, by - 2.0, bw, bh - 4.0),
+                    11.5,
+                    pct_col,
+                );
+                draw_power_bar(Rect::new(bx + 6.0, by + bh - 5.5, bw - 12.0, 3.0), power, pal);
             }
-        };
-
-        let power = ctx.live_power.unwrap_or(state.aim_power);
-        let show_power = ctx.show_power_bar && power > 0.01;
+        }
 
         if compact_landscape {
             // Side-tuck status + power in bottom-left corner so the square 3D board fills full height.
@@ -502,7 +555,9 @@ impl UiSystem {
             let card = Rect::new(6.0, sh - card_h - 6.0, card_w, card_h);
             draw_rounded_box(card, 12.0, pal.hud_bg, Some(pal.card_border));
 
-            let lines = self.wrap_lines(status_msg, 11.5, card.w - 16.0);
+            let pow_w = if ctx.aiming { 38.0 } else { 0.0 };
+            let text_w = card.w - 16.0 - pow_w;
+            let lines = self.wrap_lines(status_msg, 11.5, text_w);
             if lines.len() <= 2 {
                 for (idx, ln) in lines.iter().enumerate() {
                     self.draw_clamped_text(
@@ -510,36 +565,18 @@ impl UiSystem {
                         card.x + 8.0,
                         card.y + 18.0 + idx as f32 * 15.0,
                         11.5,
-                        card.w - 16.0,
+                        text_w,
                         status_col,
                     );
                 }
             } else {
-                self.draw_clamped_text(
-                    &lines[0],
-                    card.x + 8.0,
-                    card.y + 16.0,
-                    11.0,
-                    card.w - 16.0,
-                    status_col,
-                );
-                self.draw_clamped_text(
-                    &lines[1],
-                    card.x + 8.0,
-                    card.y + 30.0,
-                    11.0,
-                    card.w - 16.0,
-                    status_col,
-                );
+                self.draw_clamped_text(&lines[0], card.x + 8.0, card.y + 16.0, 11.0, text_w, status_col);
+                self.draw_clamped_text(&lines[1], card.x + 8.0, card.y + 30.0, 11.0, text_w, status_col);
                 let tail = lines[2..].join(" ");
-                self.draw_clamped_text(
-                    &tail,
-                    card.x + 8.0,
-                    card.y + 44.0,
-                    11.0,
-                    card.w - 16.0,
-                    status_col,
-                );
+                self.draw_clamped_text(&tail, card.x + 8.0, card.y + 44.0, 11.0, text_w, status_col);
+            }
+            if ctx.aiming {
+                self.draw_right_text(&pct_text, card.x + card.w - 8.0, card.y + 20.0, 12.0, pal.primary);
             }
             if show_power {
                 draw_power_bar(
@@ -549,7 +586,23 @@ impl UiSystem {
                 );
             }
 
-            if state.phase == MatchPhase::Teikkaus && !state.is_molo_uusinta {
+            if ctx.aiming {
+                let cancel_w = 92.0;
+                let r_cancel = Rect::new(sw - cancel_w - 6.0, sh - 50.0, cancel_w, 44.0);
+                self.cancel_btn_rect = Some(r_cancel);
+                self.draw_pill_button(
+                    r_cancel,
+                    "Cancel",
+                    ctx.over_cancel,
+                    false,
+                    ctx,
+                    pal,
+                    UiAction::CancelAim,
+                    "btn-cancel-aim",
+                    "Cancel shot (Esc)",
+                    None,
+                );
+            } else if state.phase == MatchPhase::Teikkaus && !state.is_molo_uusinta {
                 let skip_w = 128.0;
                 let r_skip = Rect::new(sw - skip_w - 6.0, sh - 50.0, skip_w, 44.0);
                 self.draw_pill_button(
@@ -570,19 +623,26 @@ impl UiSystem {
             let max_bar_w = (sw - 12.0).min(620.0);
             let bar_x = (sw - max_bar_w) * 0.5;
             let bar_y = sh - 50.0;
-            let has_skip = state.phase == MatchPhase::Teikkaus && !state.is_molo_uusinta;
-            let skip_w = if sw < 400.0 { 108.0 } else { 124.0 };
+            let has_cancel = ctx.aiming;
+            let has_skip = !has_cancel && state.phase == MatchPhase::Teikkaus && !state.is_molo_uusinta;
+            let right_btn_w = if has_cancel {
+                if sw < 400.0 { 78.0 } else { 88.0 }
+            } else if sw < 400.0 {
+                108.0
+            } else {
+                124.0
+            };
 
-            let pill_w = if has_skip {
-                (max_bar_w - skip_w - 6.0).max(180.0)
+            let pill_w = if has_cancel || has_skip {
+                (max_bar_w - right_btn_w - 6.0).max(180.0)
             } else {
                 max_bar_w
             };
             let pill = Rect::new(bar_x, bar_y, pill_w, 44.0);
             draw_rounded_box(pill, 12.0, pal.hud_bg, Some(pal.card_border));
 
-            let pow_badge_w = if ctx.live_power.is_some() { 54.0 } else { 0.0 };
-            let text_max_w = (pill.w - 20.0 - pow_badge_w).max(100.0);
+            let pow_badge_w = if ctx.aiming { 46.0 } else { 0.0 };
+            let text_max_w = (pill.w - 20.0 - pow_badge_w).max(96.0);
             let wrapped = self.wrap_lines(status_msg, 12.5, text_max_w);
             if wrapped.len() <= 1 {
                 self.draw_clamped_text(
@@ -613,10 +673,9 @@ impl UiSystem {
                 );
             }
 
-            if let Some(lp) = ctx.live_power {
-                let pct = format!("{}%", (lp.clamp(0.0, 1.0) * 100.0).round() as i32);
+            if ctx.aiming {
                 self.draw_right_text(
-                    &pct,
+                    &pct_text,
                     pill.x + pill.w - 10.0,
                     pill.y + 24.0,
                     12.5,
@@ -632,8 +691,23 @@ impl UiSystem {
                 );
             }
 
-            if has_skip {
-                let r_skip = Rect::new(pill.x + pill.w + 6.0, bar_y, skip_w, 44.0);
+            if has_cancel {
+                let r_cancel = Rect::new(pill.x + pill.w + 6.0, bar_y, right_btn_w, 44.0);
+                self.cancel_btn_rect = Some(r_cancel);
+                self.draw_pill_button(
+                    r_cancel,
+                    "Cancel",
+                    ctx.over_cancel,
+                    false,
+                    ctx,
+                    pal,
+                    UiAction::CancelAim,
+                    "btn-cancel-aim",
+                    "Cancel shot (Esc)",
+                    None,
+                );
+            } else if has_skip {
+                let r_skip = Rect::new(pill.x + pill.w + 6.0, bar_y, right_btn_w, 44.0);
                 let label = if sw < 380.0 {
                     "Skip"
                 } else {
@@ -676,13 +750,14 @@ impl UiSystem {
 
         let wide_short = sh < 470.0 && sw >= 560.0;
         let cfg = ctx.draft_config;
+        let show_rotate = cfg.humans_on_multiple_sides();
 
         if wide_short {
             // 2-column compact setup card for phone landscape (`844x390`) — zero overflow!
             let card_w = (sw - 28.0).min(604.0);
-            let card_h = 264.0;
+            let card_h = if show_rotate { 304.0 } else { 264.0 };
             let cx = (sw - card_w) * 0.5;
-            let cy = ((sh - card_h) * 0.5).max(8.0);
+            let cy = ((sh - card_h) * 0.5).max(6.0);
             let card = Rect::new(cx, cy, card_w, card_h);
             draw_rounded_box(card, 16.0, pal.card_bg, Some(pal.card_border));
 
@@ -704,18 +779,30 @@ impl UiSystem {
             let left_x = cx + 16.0;
             let right_x = left_x + col_w + col_gap;
 
+            let (r1_y, r2_y, cta_y) = if show_rotate {
+                (cy + 40.0, cy + 106.0, cy + 244.0)
+            } else {
+                (cy + 44.0, cy + 118.0, cy + 202.0)
+            };
+
             // Row 1: Mode (left) | Physics (right)
-            let r1_y = cy + 44.0;
             self.draw_mode_selector(Rect::new(left_x, r1_y, col_w, 62.0), cfg, ctx, pal);
             self.draw_physics_selector(Rect::new(right_x, r1_y, col_w, 62.0), cfg, ctx, pal);
 
             // Row 2: Seats (left) | AI Difficulty (right)
-            let r2_y = cy + 118.0;
             self.draw_seats_selector(Rect::new(left_x, r2_y, col_w, 62.0), cfg, ctx, pal);
             self.draw_ai_selector(Rect::new(right_x, r2_y, col_w, 62.0), cfg, ctx, pal);
 
+            if show_rotate {
+                self.draw_rotate_selector(
+                    Rect::new(left_x, cy + 172.0, card_w - 32.0, 62.0),
+                    cfg,
+                    ctx,
+                    pal,
+                );
+            }
+
             // CTA Row: Play + Rules
-            let cta_y = cy + 202.0;
             let rules_w = 128.0;
             let play_w = card_w - 32.0 - rules_w - 10.0;
             self.draw_pill_button(
@@ -745,7 +832,7 @@ impl UiSystem {
         } else {
             // Portrait / Tablet / Desktop single-column retro 1970s box card.
             let card_w = (sw - 20.0).min(404.0);
-            let card_h = 414.0;
+            let card_h = if show_rotate { 484.0 } else { 414.0 };
             let cx = (sw - card_w) * 0.5;
             let cy = ((sh - card_h) * 0.5).max(10.0);
             let card = Rect::new(cx, cy, card_w, card_h);
@@ -778,15 +865,20 @@ impl UiSystem {
 
             self.draw_mode_selector(Rect::new(inner_x, cy + 74.0, inner_w, 62.0), cfg, ctx, pal);
             self.draw_seats_selector(Rect::new(inner_x, cy + 144.0, inner_w, 62.0), cfg, ctx, pal);
-            self.draw_ai_selector(Rect::new(inner_x, cy + 214.0, inner_w, 62.0), cfg, ctx, pal);
+            let mut next_y = cy + 214.0;
+            if show_rotate {
+                self.draw_rotate_selector(Rect::new(inner_x, next_y, inner_w, 62.0), cfg, ctx, pal);
+                next_y += 70.0;
+            }
+            self.draw_ai_selector(Rect::new(inner_x, next_y, inner_w, 62.0), cfg, ctx, pal);
             self.draw_physics_selector(
-                Rect::new(inner_x, cy + 284.0, inner_w, 62.0),
+                Rect::new(inner_x, next_y + 70.0, inner_w, 62.0),
                 cfg,
                 ctx,
                 pal,
             );
 
-            let cta_y = cy + 354.0;
+            let cta_y = next_y + 140.0;
             let rules_w = (inner_w * 0.33).max(96.0);
             let play_w = inner_w - rules_w - 8.0;
             self.draw_pill_button(
@@ -1028,6 +1120,47 @@ impl UiSystem {
                 ctx,
                 pal,
                 UiAction::SetPhysics(*p),
+                id,
+                a11y,
+            );
+        }
+    }
+
+    fn draw_rotate_selector(
+        &mut self,
+        area: Rect,
+        cfg: &MatchConfig,
+        ctx: &UiContext<'_>,
+        pal: &Palette,
+    ) {
+        self.draw_clamped_text(
+            "ROTATE TO SHOOTER",
+            area.x + 2.0,
+            area.y + 12.0,
+            10.5,
+            area.w,
+            pal.muted,
+        );
+        let track = Rect::new(area.x, area.y + 17.0, area.w, 44.0);
+        draw_rounded_box(track, 11.0, pal.track_bg, None);
+        let gap = 4.0;
+        let seg_w = (track.w - gap * 3.0) / 2.0;
+        let items = [
+            (true, "On", "rotate-on", "Rotate to shooter: On"),
+            (false, "Off", "rotate-off", "Rotate to shooter: Off"),
+        ];
+        for (i, (on, label, id, a11y)) in items.iter().enumerate() {
+            let rx = track.x + gap + i as f32 * (seg_w + gap);
+            let r = Rect::new(rx, track.y + 2.0, seg_w, 40.0);
+            let hit_r = Rect::new(rx, track.y, seg_w, 44.0);
+            self.draw_segment_item(
+                r,
+                hit_r,
+                label,
+                cfg.rotate_to_shooter == *on,
+                ctx,
+                pal,
+                UiAction::SetRotateToShooter(*on),
                 id,
                 a11y,
             );
@@ -1376,7 +1509,10 @@ impl UiSystem {
             }
         };
 
-        let mut sig = format!("{screen_name}|{}|", ctx.state.status_text);
+        let pal = Palette::for_theme(ctx.dark_mode);
+        let (help_msg, _) = self.banner_message(ctx, &pal);
+
+        let mut sig = format!("{screen_name}|{help_msg}|{}|", ctx.state.status_text);
         for z in &self.hit_zones {
             sig.push_str(&format!(
                 "{}:{}:{:?}:{}|",
@@ -1399,7 +1535,7 @@ impl UiSystem {
         json.push_str("{\"screen\":");
         push_json_str(&mut json, screen_name);
         json.push_str(",\"help_text\":");
-        push_json_str(&mut json, &ctx.state.status_text);
+        push_json_str(&mut json, help_msg);
         if let Some(ann) = announce {
             json.push_str(",\"announce\":");
             push_json_str(&mut json, ann);
