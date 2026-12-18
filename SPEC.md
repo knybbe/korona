@@ -206,3 +206,30 @@ Mirror Saaristo's clean JS↔WASM bridge in `src/platform.rs` and `web/index.htm
    - Version badge shows `v0.1.0`.
    - First-five-minutes flow: load → inspect Setup → toggle Physics / Mode → Start → perform Teikkaus (or Skip) → drag molo along baseline → swipe forward through molo to shoot → pieces move & settle → open Rules → close Rules → open New Game → reload cleanly.
    - Every screenshot inspected visually: no overlapping text, no clipped controls, full 3D board visible, crisp retro 1970s birch aesthetic in both light and dark modes.
+
+
+---
+
+## v0.1.2 Addendum (supersedes conflicting items above)
+
+### Camera
+- If all human seats are on one side (2P vs AI, or 4P Partners with humans on one team only, or a single human anywhere), the camera stays FIXED on that human's side all game, including AI turns. No rotation.
+- With humans on several sides (pass-and-play), add a Setup toggle "Rotate to shooter" (On/Off, default On, persisted). On = smooth ease to the active shooter; Off = fixed on the first human's side.
+- Molo must always be drawn on the ACTIVE shooter's baseline.
+
+### Controls (replace swipe-through-striker entirely)
+1. Place molo: touch/mouse-drag the molo (hit radius >= 22 px screen, i.e. 44 px target) along the active baseline; clamped between the ristikko ends and off overlapping pieces.
+2. Grab stick: touch the cue stick or anywhere behind the molo (the half-plane on the shooter's rail side, >= 44 px from molo is fine) to grab. While held:
+   - Direction = from finger through molo centre (stick sits behind molo, pointing at it). Aim line drawn forward from molo (dotted, to first rail/disc hit).
+   - Power = pull-back distance finger→molo, mapped 0..100% over ~35% of min(screen w,h); power bar + numeric % shown next to the molo/bottom strip; stick visibly draws back.
+   - Forward-stroke rule: aim clamped to at most ±80° from straight forward; when clamped, aim line turns amber and hint reads "Forward shots only".
+   - Release shoots. Release with power < 5% = cancel (no shot). A Cancel button (>=44 px) in the bottom strip while aiming also aborts.
+3. Keyboard: A/D molo, Q/E aim (Shift = fine 0.25°), W/S power, Space/Enter shoot, Esc cancel.
+4. The camera framing must keep molo, whole stick at full pull and the aim line visible on 360x780 (move/shorten stick drawing if needed).
+5. Rules/help overlay and hints describe the new controls (no mention of swipe).
+
+### Acceptance tests (added)
+- Unit: camera_fixed_when_humans_one_side; rotate_toggle_respected; aim_clamped_forward; release_below_threshold_cancels; power_maps_from_pullback.
+- E2E (touch, 360/412): drag molo → state moloNormX changes; touch behind molo, drag to pull back → state shows aiming with power>0 (debug getState fields "aiming", "aimPower", "aimAngleDeg"); release → shotCount increments. vs AI, cameraAngle stays 0 across AI turn.
+- Version 0.1.2.
+
