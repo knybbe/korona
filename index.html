@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Korona</title>
-<meta name="description" content="Korona — Classic Finnish wooden disc table game with Kemistikilta tournament rules, 3D birch board, and phone-first swipe controls.">
+<meta name="description" content="Korona — Classic Finnish wooden disc table game with Kemistikilta tournament rules, 3D birch board, and pull-back cue stick controls.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f0f6ff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080e1a">
@@ -105,7 +105,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 </head>
 <body>
 <main id="wrap">
-  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Korona: Finnish wooden disc table game. Drag the molo sideways along your baseline and swipe forward through it to shoot, or use Tab to navigate controls, A/D or Left/Right to slide molo, Q/E to aim, W/S for power, Space or Enter to shoot, H for rules, M to mute, N for setup, and Escape to close."></canvas>
+  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Korona: Finnish wooden disc table game. Drag the molo sideways along your baseline, then grab the cue stick behind it and pull back to aim and shoot, or use Tab to navigate controls, A/D or Left/Right to move molo, Q/E to aim (Shift for fine 0.25 deg), W/S for power, Space or Enter to shoot, Escape to cancel or close, H for rules, M to mute, and N for setup."></canvas>
   <nav id="a11y-controls" class="a11y-layer" aria-label="Game controls"></nav>
   <div id="help-text" class="sr-only"></div>
   <div id="load">
@@ -122,7 +122,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         <div id="err" role="alert"></div>
       </div>
     </div>
-    <div class="badge">v0.1.0 · cfd3544</div>
+    <div class="badge">v0.1.2 · ab8dd36</div>
   </div>
   <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </main>
