@@ -132,7 +132,7 @@ impl BoardCamera {
         let usable_v = ((sh - top_pad - bot_pad) / sh).clamp(0.45, 0.92);
 
         let elev_deg = if aspect < 0.65 {
-            54.0_f32
+            64.0_f32
         } else if compact_landscape {
             57.5_f32
         } else {
@@ -144,7 +144,12 @@ impl BoardCamera {
 
         // Ensure full 91.44 cm outer board + rails + active cue draw-back fit without clipping.
         let d_vert = 0.52 / (tan_half * usable_v * 0.90) + 0.24;
-        let d_horiz = 0.535 / (tan_half * aspect * 0.91) + 0.30;
+        // Portrait phones are width-bound: fill the width with a small margin.
+        let d_horiz = if aspect < 0.65 {
+            0.50 / (tan_half * aspect * 0.97) + 0.06
+        } else {
+            0.535 / (tan_half * aspect * 0.91) + 0.30
+        };
         let dist = d_vert.max(d_horiz);
 
         // Offset target slightly so the board sits centered between top HUD and bottom strip,
