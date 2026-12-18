@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Korona</title>
+<meta name="description" content="Korona — Classic Finnish wooden disc table game with Kemistikilta tournament rules, 3D birch board, and phone-first swipe controls.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f0f6ff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080e1a">
+<meta property="og:title" content="Korona">
+<meta property="og:description" content="Classic Finnish wooden disc table game. A browser preview by Newborg Game Labs.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2.5' fill='%239e682a'/%3E%3Crect x='1.5' y='1.5' width='13' height='13' rx='1.5' fill='%23e4c389'/%3E%3Ccircle cx='2.5' cy='2.5' r='1.3' fill='%2326180f'/%3E%3Ccircle cx='13.5' cy='2.5' r='1.3' fill='%2326180f'/%3E%3Ccircle cx='2.5' cy='13.5' r='1.3' fill='%2326180f'/%3E%3Ccircle cx='13.5' cy='13.5' r='1.3' fill='%2326180f'/%3E%3Ccircle cx='8' cy='8' r='3.1' fill='none' stroke='%232c1d12' stroke-width='0.6'/%3E%3Ccircle cx='6.2' cy='5.8' r='1.5' fill='%23c62828'/%3E%3Ccircle cx='6.2' cy='5.8' r='0.45' fill='%23e4c389'/%3E%3Ccircle cx='9.8' cy='6.4' r='1.5' fill='%23212121'/%3E%3Ccircle cx='9.8' cy='6.4' r='0.45' fill='%23e4c389'/%3E%3Ccircle cx='8' cy='11.2' r='1.9' fill='%23f2e5c6' stroke='%237a5224' stroke-width='0.5'/%3E%3Ccircle cx='8' cy='11.2' r='0.55' fill='%232c1d12'/%3E%3C/svg%3E">
+<style>
+:root{
+  color-scheme:light dark;
+  --background:216 100% 97.1%;
+  --foreground:215 60% 10.8%;
+  --muted:213 87.9% 93.5%;
+  --muted-foreground:214 27.5% 40%;
+  --card:0 0% 100%;
+  --primary:201 96% 28%;
+  --primary-foreground:0 0% 100%;
+  --primary-hover:201 96% 23%;
+  --secondary:221 83.2% 53.3%;
+  --border:212 76.3% 88.4%;
+  --room-bg:#efe4cf;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --background:223 52.9% 6.7%;
+    --foreground:208 100% 97.1%;
+    --muted:217 32.6% 17.5%;
+    --muted-foreground:208 34.5% 67.1%;
+    --card:222 47.4% 11.2%;
+    --primary:198 93.2% 59.6%;
+    --primary-foreground:223 52.9% 6.7%;
+    --primary-hover:199 95.5% 73.9%;
+    --secondary:213 93.9% 67.8%;
+    --border:214 52% 24.5%;
+    --room-bg:#161b22;
+  }
+}
+html,body{margin:0;height:100%;background:var(--room-bg);color:hsl(var(--foreground));overflow:hidden;
+  overscroll-behavior:none;-webkit-user-select:none;user-select:none;
+  -webkit-tap-highlight-color:transparent;
+  font:16px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+#wrap{position:fixed;inset:0;box-sizing:border-box;background:var(--room-bg);
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#glcanvas{display:block;width:100%;height:100%;outline:none;touch-action:none;background:var(--room-bg)}
+#glcanvas:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:-2px}
+#load{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:hsl(var(--background));color:hsl(var(--foreground));transition:opacity .22s;z-index:2;text-align:center;
+  padding:calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(36px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+  box-sizing:border-box}
+#load.done{opacity:0;pointer-events:none}
+.card{display:flex;flex-direction:column;align-items:center;gap:clamp(12px,2.5vh,18px);
+  width:min(420px,100%);padding:clamp(18px,4vh,28px) clamp(18px,5vw,28px);box-sizing:border-box;
+  background:hsl(var(--card));border:1px solid hsl(var(--border));border-radius:20px;
+  box-shadow:0 12px 32px hsl(var(--foreground) / 0.08)}
+.card-body{display:flex;flex-direction:column;align-items:center;gap:10px}
+.title-row{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 10px}
+h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015em;line-height:1.15;color:hsl(var(--foreground));text-wrap:balance}
+.pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:9999px;
+  background:hsl(var(--primary));color:hsl(var(--primary-foreground));
+  font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;line-height:1.2}
+.board-emblem{position:relative;width:clamp(92px,20vh,116px);height:clamp(92px,20vh,116px);border-radius:14px;overflow:hidden;
+  background:linear-gradient(145deg,#ebc98e 0%,#d6ae6c 100%);
+  border:5px solid #9e682a;box-sizing:border-box;box-shadow:inset 0 0 12px rgba(44,29,18,.28)}
+.ring-mark{position:absolute;inset:24%;border-radius:50%;border:1.5px solid rgba(44,29,18,.65)}
+.line-mark{position:absolute;left:20%;right:20%;bottom:16%;height:1.5px;background:rgba(44,29,18,.7)}
+.pocket-tl,.pocket-tr,.pocket-bl,.pocket-br{position:absolute;width:13px;height:13px;border-radius:50%;background:#26180f}
+.pocket-tl{left:2px;top:2px}.pocket-tr{right:2px;top:2px}.pocket-bl{left:2px;bottom:2px}.pocket-br{right:2px;bottom:2px}
+.disc-red,.disc-blk,.disc-molo{position:absolute;border-radius:50%;box-shadow:0 2px 3px rgba(0,0,0,.28)}
+.disc-red{width:16px;height:16px;left:30%;top:31%;background:radial-gradient(circle,#e4c389 0 23%,#c62828 26% 100%)}
+.disc-blk{width:16px;height:16px;right:28%;top:38%;background:radial-gradient(circle,#e4c389 0 23%,#212121 26% 100%)}
+.disc-molo{width:22px;height:22px;left:calc(50% - 11px);bottom:10%;
+  background:radial-gradient(circle,#2c1d12 0 18%,#f2e5c6 21% 68%,#c9ad7c 72% 100%);
+  animation:slide 2.4s ease-in-out infinite}
+@keyframes slide{0%,100%{transform:translateX(-6px)}50%{transform:translateX(6px)}}
+@media (prefers-reduced-motion:reduce){.disc-molo{animation:none}}
+#msg{min-height:1.4em;font-size:14px;color:hsl(var(--muted-foreground))}
+#err{display:none;width:100%;box-sizing:border-box;font-size:14px;line-height:1.5;
+  color:hsl(var(--foreground));background:hsl(var(--muted));border:1px solid hsl(var(--border));
+  border-radius:14px;padding:14px 16px}
+.btn{display:inline-flex;align-items:center;justify-content:center;margin-top:12px;padding:10px 22px;min-height:44px;
+  border-radius:9999px;border:none;background:hsl(var(--primary));color:hsl(var(--primary-foreground));
+  font:600 14px/1.2 inherit;text-decoration:none;cursor:pointer;transition:background .15s}
+.btn:hover{background:hsl(var(--primary-hover))}
+.btn:focus-visible{background:hsl(var(--primary-hover));outline:2px solid hsl(var(--primary));outline-offset:2px}
+.badge{position:absolute;left:calc(12px + env(safe-area-inset-left));bottom:calc(10px + env(safe-area-inset-bottom));
+  font-size:12px;color:hsl(var(--muted-foreground));z-index:3}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.a11y-layer{position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;
+  clip-path:inset(50%);white-space:nowrap;pointer-events:none;border:0;padding:0;margin:0}
+.a11y-layer button{pointer-events:none;background:hsl(var(--background));color:hsl(var(--foreground))}
+@media (max-height:430px){
+  .card{flex-direction:row;flex-wrap:wrap;justify-content:center;width:min(520px,100%);gap:14px 20px;padding:14px 20px;text-align:left}
+  .card-body{display:flex;flex-direction:column;align-items:flex-start;gap:8px;flex:1;min-width:200px}
+  .title-row{justify-content:flex-start}
+  .board-emblem{width:80px;height:80px;flex:none}
+}
+</style>
+</head>
+<body>
+<main id="wrap">
+  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Korona: Finnish wooden disc table game. Drag the molo sideways along your baseline and swipe forward through it to shoot, or use Tab to navigate controls, A/D or Left/Right to slide molo, Q/E to aim, W/S for power, Space or Enter to shoot, H for rules, M to mute, N for setup, and Escape to close."></canvas>
+  <nav id="a11y-controls" class="a11y-layer" aria-label="Game controls"></nav>
+  <div id="help-text" class="sr-only"></div>
+  <div id="load">
+    <div class="card">
+      <div class="board-emblem" aria-hidden="true">
+        <div class="pocket-tl"></div><div class="pocket-tr"></div>
+        <div class="pocket-bl"></div><div class="pocket-br"></div>
+        <div class="ring-mark"></div><div class="line-mark"></div>
+        <div class="disc-red"></div><div class="disc-blk"></div><div class="disc-molo"></div>
+      </div>
+      <div class="card-body">
+        <div class="title-row"><h1>Korona</h1><span class="pill">Preview</span></div>
+        <div id="msg">Polishing the birch board…</div>
+        <div id="err" role="alert"></div>
+      </div>
+    </div>
+    <div class="badge">v__VERSION__ · __SHA__</div>
+  </div>
+  <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+</main>
+<script>
+(function(){
+  "use strict";
+  var wrapEl = document.getElementById("wrap");
+  var msg = document.getElementById("msg"), errBox = document.getElementById("err"), loadEl = document.getElementById("load");
+  var liveEl = document.getElementById("live"), a11yEl = document.getElementById("a11y-controls");
+  var helpTextEl = document.getElementById("help-text");
+  var liveTimer = 0;
+  var latestStateJson = "{}";
+
+  var darkMql = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  var isDark = darkMql ? !!darkMql.matches : false;
+  if (darkMql && typeof darkMql.addEventListener === "function") {
+    darkMql.addEventListener("change", function(e){ isDark = !!e.matches; });
+  }
+
+  var reduceMql = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  var isReducedMotion = reduceMql ? !!reduceMql.matches : false;
+  if (reduceMql && typeof reduceMql.addEventListener === "function") {
+    reduceMql.addEventListener("change", function(e){ isReducedMotion = !!e.matches; });
+  }
+
+  function announceLive(text){
+    clearTimeout(liveTimer);
+    liveEl.textContent = "";
+    liveTimer = setTimeout(function(){ liveEl.textContent = text; }, 25);
+  }
+
+  function reportFocus(code, arg){
+    if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_focus === "function") {
+      wasm_exports.korona_focus(code, arg);
+    }
+  }
+
+  function korona_sync(jsonStr){
+    var data;
+    try { data = JSON.parse(jsonStr); } catch (e) { return; }
+    var active = a11yEl.contains(document.activeElement) ? document.activeElement : null;
+    var activeId = active ? active.dataset.id : null;
+    a11yEl.dataset.screen = data.screen || "";
+    if (helpTextEl) helpTextEl.textContent = data.help_text || "";
+    var frag = document.createDocumentFragment();
+    var refocus = null;
+    var list = Array.isArray(data.buttons) ? data.buttons : [];
+    for (var i = 0; i < list.length; i++) {
+      (function(item){
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = item.label;
+        btn.dataset.code = String(item.code);
+        btn.dataset.arg = String(item.arg || 0);
+        if (item.id) btn.dataset.id = item.id;
+        if (typeof item.pressed === "boolean") {
+          btn.setAttribute("aria-pressed", item.pressed ? "true" : "false");
+        }
+        if (item.disabled) {
+          btn.disabled = true;
+          btn.setAttribute("aria-disabled", "true");
+        }
+        btn.addEventListener("click", function(){
+          if (item.disabled) return;
+          if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_action === "function") {
+            wasm_exports.korona_action(item.code, item.arg || 0);
+          }
+        });
+        if (activeId && item.id === activeId && !item.disabled) {
+          refocus = btn;
+        }
+        frag.appendChild(btn);
+      })(list[i]);
+    }
+    a11yEl.textContent = "";
+    a11yEl.appendChild(frag);
+    if (refocus) refocus.focus();
+    else if (active) reportFocus(0, 0);
+    if (data.announce) announceLive(data.announce);
+  }
+
+  a11yEl.addEventListener("focusin", function(e){
+    var b = e.target;
+    if (b && b.dataset && b.dataset.code) reportFocus(+b.dataset.code, +(b.dataset.arg || 0));
+  });
+  a11yEl.addEventListener("focusout", function(e){
+    if (!a11yEl.contains(e.relatedTarget)) reportFocus(0, 0);
+  });
+
+  var params = new URLSearchParams(location.search);
+  if (params.get("debug") === "1") {
+    window.__korona_debug = {
+      getState: function(){ return latestStateJson; },
+      shoot: function(angleDeg, power01){
+        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
+          wasm_exports.korona_debug_cmd(1, Number(angleDeg) || 0, Number(power01) || 0.5);
+        }
+      },
+      moveMolo: function(normX){
+        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
+          wasm_exports.korona_debug_cmd(2, Number(normX) || 0, 0);
+        }
+      },
+      skipTeikkaus: function(){
+        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
+          wasm_exports.korona_debug_cmd(3, 0, 0);
+        }
+      },
+      setSeed: function(seed){
+        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_seed === "function") {
+          wasm_exports.korona_debug_seed((Number(seed) >>> 0));
+        }
+      },
+      openRules: function(){
+        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
+          wasm_exports.korona_debug_cmd(5, 0, 0);
+        }
+      },
+      openSetup: function(){
+        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
+          wasm_exports.korona_debug_cmd(6, 0, 0);
+        }
+      }
+    };
+  }
+
+  var failed = false, ready = false;
+  function fail(text){
+    if (failed || ready) return;
+    failed = true;
+    msg.textContent = "";
+    errBox.style.display = "block";
+    errBox.textContent = "";
+    var p = document.createElement("div");
+    p.textContent = text;
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn";
+    btn.textContent = "Reload";
+    btn.addEventListener("click", function(){ location.reload(); });
+    errBox.appendChild(p);
+    errBox.appendChild(btn);
+  }
+  window.addEventListener("error", function(e){ if (!ready) fail("The game failed to start: " + (e.message || "script error")); });
+  window.addEventListener("unhandledrejection", function(e){ if (!ready) fail("The game failed to start: " + (e.reason && e.reason.message || e.reason)); });
+
+  var probe = document.createElement("canvas");
+  var hasGL = !!(window.WebGLRenderingContext && (probe.getContext("webgl") || probe.getContext("experimental-webgl")));
+  if (!hasGL) { fail("Sorry — this game needs WebGL, which is unavailable or disabled in this browser. Try enabling hardware acceleration or another browser."); return; }
+  window.alert = function(t){ fail(String(t)); };
+
+  var realDpr = window.devicePixelRatio || 1;
+  try { Object.defineProperty(window, "devicePixelRatio", { get: function(){ return Math.min(realDpr, 2); } }); } catch (e) {}
+
+  var canvas = document.getElementById("glcanvas");
+  canvas.addEventListener("pointerdown", function(){ canvas.focus(); });
+  wrapEl.addEventListener("keydown", function(e){ if (e.key === "Tab") e.stopPropagation(); }, true);
+
+  function script(src){
+    return new Promise(function(res, rej){
+      var s = document.createElement("script");
+      s.src = src; s.onload = res; s.onerror = function(){ rej(new Error("could not load " + src)); };
+      document.body.appendChild(s);
+    });
+  }
+
+  function fetchWasm(url){
+    return fetch(url).then(function(r){
+      if (!r.ok) throw new Error("HTTP " + r.status + " for " + url);
+      var total = +r.headers.get("content-length") || 0;
+      if (!r.body || !window.ReadableStream) return r.arrayBuffer();
+      var reader = r.body.getReader(), chunks = [], got = 0;
+      function pump(){
+        return reader.read().then(function(x){
+          if (x.done) return;
+          chunks.push(x.value); got += x.value.length;
+          msg.textContent = total ? "Loading " + Math.min(99, Math.floor(got * 100 / total)) + "%" : "Loading " + Math.round(got / 1024) + " KB";
+          return pump();
+        });
+      }
+      return pump().then(function(){
+        var buf = new Uint8Array(got), o = 0;
+        chunks.forEach(function(c){ buf.set(c, o); o += c.length; });
+        return buf.buffer;
+      });
+    });
+  }
+
+  function koronaPlugin(){
+    function str(p, l){ return UTF8ToString(p, l); }
+    miniquad_add_plugin({
+      name: "korona",
+      version: 1,
+      register_plugin: function(io){
+        io.env.korona_log = function(p, l){ console.log(str(p, l)); };
+        io.env.korona_store_set = function(kp, kl, vp, vl){ try { localStorage.setItem(str(kp, kl), str(vp, vl)); } catch (e) {} };
+        io.env.korona_store_remove = function(kp, kl){ try { localStorage.removeItem(str(kp, kl)); } catch (e) {} };
+        io.env.korona_store_get = function(kp, kl, buf, len){
+          var v = null;
+          try { v = localStorage.getItem(str(kp, kl)); } catch (e) {}
+          if (v === null) return -1;
+          var bytes = new TextEncoder().encode(v);
+          var n = Math.min(bytes.length, len);
+          new Uint8Array(wasm_memory.buffer, buf, n).set(bytes.subarray(0, n));
+          return n;
+        };
+        io.env.korona_query_int = function(kp, kl){
+          var v = params.get(str(kp, kl));
+          if (v === null) return -1;
+          var n = parseInt(v, 10);
+          return isNaN(n) || n < 0 ? (v === "" ? 1 : -1) : n;
+        };
+        io.env.korona_query_str = function(kp, kl, buf, len){
+          var k = str(kp, kl);
+          if (!params.has(k)) return -1;
+          var v = params.get(k) || "";
+          var bytes = new TextEncoder().encode(v);
+          var n = Math.min(bytes.length, len);
+          new Uint8Array(wasm_memory.buffer, buf, n).set(bytes.subarray(0, n));
+          return n;
+        };
+        io.env.korona_sync = function(p, l){ korona_sync(str(p, l)); };
+        io.env.korona_state = function(p, l){
+          latestStateJson = str(p, l);
+          a11yEl.dataset.state = latestStateJson;
+        };
+        io.env.korona_dark_mode = function(){ return isDark ? 1 : 0; };
+        io.env.korona_reduced_motion = function(){ return isReducedMotion ? 1 : 0; };
+        io.env.korona_ready = function(){
+          ready = true;
+          loadEl.classList.add("done");
+          loadEl.setAttribute("aria-hidden", "true");
+          setTimeout(function(){ loadEl.style.display = "none"; }, 250);
+          canvas.focus();
+        };
+      }
+    });
+  }
+
+  function start(){
+    msg.textContent = "Loading 0%";
+    window.register_plugin = undefined;
+    Promise.all([fetchWasm("korona.wasm"), script("mq_js_bundle.js")]).then(function(res){
+      msg.textContent = "Starting…";
+      koronaPlugin();
+      var url = URL.createObjectURL(new Blob([res[0]], { type: "application/wasm" }));
+      load(url);
+      setTimeout(function(){ if (!ready) fail("The game is taking unusually long to start. Your browser may not support WebAssembly or WebGL."); }, 20000);
+    }).catch(function(e){ fail("Could not load the game: " + e.message); });
+  }
+  requestAnimationFrame(function(){ setTimeout(start, 0); });
+})();
+</script>
+</body>
+</html>
