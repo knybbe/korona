@@ -10,6 +10,7 @@ pub enum DebugCmd {
     SetSeed { seed: u64 },
     OpenRules,
     OpenSetup,
+    ResetTips,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -49,6 +50,7 @@ mod imp {
             }),
             5 => Some(DebugCmd::OpenRules),
             6 => Some(DebugCmd::OpenSetup),
+            7 => Some(DebugCmd::ResetTips),
             _ => None,
         };
         if let (Some(c), Ok(mut q)) = (parsed, PENDING_DEBUG.lock()) {
@@ -253,8 +255,8 @@ mod imp {
 }
 
 pub use imp::{
-    dark_mode, focused, publish_state, query_int, ready, reduced_motion, store_get, store_set,
-    sync, take_actions, take_debug_cmds,
+    dark_mode, focused, publish_state, query_int, ready, reduced_motion, store_get, store_remove,
+    store_set, sync, take_actions, take_debug_cmds,
 };
 
 pub fn push_json_str(out: &mut String, s: &str) {

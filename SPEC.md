@@ -243,3 +243,10 @@ Mirror Saaristo's clean JS↔WASM bridge in `src/platform.rs` and `web/index.htm
 - Cue drawn 0.38 m (visual), draw-back 10 mm + power x 100 mm; stick stays above the bottom strip at 360x780 (grip may overhang a side edge slightly at extreme corner angles).
 - Power = drag distance in screen px from the grab point (any direction), full at 25% of min(w,h) (90 px on 360), curve t^1.1. If the screen edge limits room in the drag direction, the span shrinks to the available room (min 24 px) so 100% is always reachable.
 - E2E: at 360 px, pulls toward each of the four sides reach 100%.
+
+## v0.1.5 Addendum
+- Teikkaus: disturbed/pocketed pieces restore to pre-shot positions on stop and never count as pocketed; touching pieces disqualifies with plain-English reason; summary banner shows e.g. `You: 6 cm, North: 11 cm - you start`.
+- Coach hints on human's first turn (both teikkaus and first real turn, mentioning tight rail rack break): 3 step callouts with arrows (molo -> stick -> power readout), advancing on matching action, hiding after first successful real shot (`korona-tips-done` in `localStorage`), resettable via Rules `Show tips` button or `window.__korona_debug.resetTips()`.
+- Bottom strip (`status`) always shows what to do now (`Your turn: place the molo`, `Your turn: pull the stick back`, `AI is aiming…`, `Pieces moving…`).
+- Pacing & highlights: camera framing unchanged while pieces move; 0.8 s wait after stop, then ~2.0 s tappable result banner (`banner`) before switching turns or letting AI act; 1.5 s pulsing pocket rings and returned-piece glows; AI shows stick + aim line for ~0.7 s before firing.
+- Debug `getState` exposes `hint`, `banner`, and `status`.

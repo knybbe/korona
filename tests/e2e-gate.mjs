@@ -109,7 +109,7 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.4")) {
+        if (!badgeText || !badgeText.includes("v0.1.5")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
@@ -124,14 +124,23 @@ async function clickA11y(page, labelRegex) {
         await page.waitForTimeout(350);
 
         const stTeik = await getState(page);
-        if (vp.name === "phone412" || vp.name === "desktop") {
+        if (vp.name === "phone360" || vp.name === "phone412" || vp.name === "desktop") {
           await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-teikkaus.png`) });
+        }
+        if (!stTeik.hint || !stTeik.hint.includes("Opening shot decides who starts") || stTeik.status !== "Your turn: place the molo") {
+          errors.push("Teikkaus hint/status missing: " + JSON.stringify({ hint: stTeik.hint, status: stTeik.status }));
         }
 
         // Skip Teikkaus to enter regular play
         await page.evaluate(() => window.__korona_debug.skipTeikkaus());
         await page.waitForTimeout(450);
         const stAim = await getState(page);
+        if (!stAim.hint || !stAim.hint.includes("Drag the molo along your line") || !stAim.hint.includes("firm shot")) {
+          errors.push("First real turn hint missing break note: " + JSON.stringify(stAim.hint));
+        }
+        if (stAim.status !== "Your turn: place the molo") {
+          errors.push("Expected 'Your turn: place the molo' status, got: " + stAim.status);
+        }
         await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-board.png`) });
 
         // Touch molo-drag + stick pull-back aiming + fixed camera vs AI on phone360 & phone412
@@ -157,6 +166,12 @@ async function clickA11y(page, labelRegex) {
           if (!(Math.abs(afterDrag.moloNormX - beforeDrag.moloNormX) > 0.08)) {
             shotWorked = false;
             errors.push("Touch molo drag did not move moloNormX: " + JSON.stringify({ before: beforeDrag.moloNormX, after: afterDrag.moloNormX }));
+          }
+          if (afterDrag.hint !== "Grab the stick behind the molo" || afterDrag.status !== "Your turn: pull the stick back") {
+            errors.push("Step 2 hint/status mismatch after molo drag: " + JSON.stringify({ hint: afterDrag.hint, status: afterDrag.status }));
+          }
+          if (vp.name === "phone360" && theme === "light") {
+            await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-hint2.png`) });
           }
 
           // 1b. v0.1.4 side-shot check (360 px): pulling toward each of the four sides reaches 100%.
@@ -209,35 +224,71 @@ async function clickA11y(page, labelRegex) {
             shotWorked = false;
             errors.push("Stick pull-back did not report aiming state: " + JSON.stringify(duringPull));
           }
+          if (duringPull.hint !== "Pull back to set power, release to shoot") {
+            errors.push("Step 3 hint mismatch during pull: " + JSON.stringify(duringPull.hint));
+          }
           await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-pullback.png`) });
 
-          // 3. Release -> shotCount increments, and vs AI cameraAngle stays 0 across AI turn
+          // 3. Release -> shotCount increments, tips persist as done, banner shows before AI turn, cameraAngle stays 0
           await page.evaluate(({ x1, y1 }) => {
             const c = document.getElementById("glcanvas");
             const mk = (x, y) => new Touch({ identifier: 2, target: c, clientX: x, clientY: y, pageX: x, pageY: y });
             c.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [mk(x1, y1)], bubbles: true, cancelable: true }));
           }, { x1: pullX, y1: pullY });
 
+          await page.waitForTimeout(80);
+          const stMoving = await getState(page);
+          const tipsStored = await page.evaluate(() => localStorage.getItem("korona-tips-done"));
+          if (stMoving.hint !== null || tipsStored !== "1") {
+            errors.push("Tips did not hide/persist after first real shot: " + JSON.stringify({ hint: stMoving.hint, tipsStored }));
+          }
+          if (stMoving.status !== "Pieces moving…") {
+            errors.push("Expected 'Pieces moving…' while moving, got: " + stMoving.status);
+          }
+
+          let sawBanner = null;
           let sawAiTurn = false;
-          for (let step = 0; step < 12; step++) {
-            await page.waitForTimeout(250);
+          let sawAiStatus = false;
+          for (let step = 0; step < 30; step++) {
+            await page.waitForTimeout(220);
             const st = await getState(page);
+            if (st.banner && !sawBanner) {
+              sawBanner = st.banner;
+              if (vp.name === "phone360" && theme === "light") {
+                await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-banner.png`) });
+              }
+            }
             if (st.activeSeat === 2) sawAiTurn = true;
+            if (st.status === "AI is aiming…") sawAiStatus = true;
             if (Math.abs(st.cameraAngle) > 0.1) {
               shotWorked = false;
               errors.push("Camera rotated during 2P vs AI: " + JSON.stringify(st));
               break;
             }
+            if (sawAiTurn && st.activeSeat === 0 && st.phase === "aim") break;
+          }
+          if (!sawBanner) {
+            errors.push("Did not observe post-shot result banner on " + prefix);
           }
           const stAfter = await getState(page);
           if (!(stAfter.shotCount >= 1)) {
             shotWorked = false;
             errors.push("Touch release did not fire shot: " + JSON.stringify(stAfter));
           }
-          if (!sawAiTurn && stAfter.shotCount < 2) {
-            // Even if human pocketed and kept turn, shotCount >= 1 and cameraAngle == 0 verified.
+          if (sawAiTurn && !sawAiStatus) {
+            errors.push("AI took turn without showing 'AI is aiming…' status");
           }
           await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-aftershot.png`) });
+
+          // 4. Verify resetTips() debug hook re-enables tips and clears localStorage
+          if (vp.name === "phone360" && theme === "light") {
+            await page.evaluate(() => window.__korona_debug.resetTips());
+            await page.waitForTimeout(120);
+            const tipsAfterReset = await page.evaluate(() => localStorage.getItem("korona-tips-done"));
+            if (tipsAfterReset !== null) {
+              errors.push("resetTips() did not clear korona-tips-done: " + tipsAfterReset);
+            }
+          }
         }
 
         // Desktop debug flow + Rules overlay checks on phone412 & desktop
@@ -258,10 +309,13 @@ async function clickA11y(page, labelRegex) {
             await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-aftershot.png`) });
           }
 
-          // Open Rules and verify no "swipe" text appears
+          // Open Rules and verify Show tips button + Close/Got it button
           await page.evaluate(() => window.__korona_debug.openRules());
           await page.waitForTimeout(350);
           await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-rules.png`) });
+
+          const showTipsClicked = await clickA11y(page, /Show tips/i);
+          if (!showTipsClicked) errors.push("Rules 'Show tips' button not found");
 
           // Close Rules
           const closeClicked = await clickA11y(page, /Close|Got it/i);

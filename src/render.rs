@@ -7,7 +7,9 @@ use crate::physics::{
     CENTER_CIRCLE_R, CUE_BUTT_R, CUE_TIP_R, DISC_HEIGHT, DISC_HOLE_R, HALF_PLAY, MOLO_HEIGHT,
     MOLO_HOLE_R, POCKETS, POCKET_COORD, RAIL_HEIGHT, RAIL_THICKNESS, R_DISC, R_MOLO, R_POCKET,
 };
-use crate::rules::{MatchPhase, MatchState, PieceColor, Seat, MIN_SHOT_POWER};
+use crate::rules::{
+    MatchPhase, MatchState, PieceColor, Seat, HIGHLIGHT_DURATION_S, MIN_SHOT_POWER,
+};
 
 /// Visual length of the rendered birch cue stick (`0.19 m`) so the entire stick at 100% pull
 /// fits cleanly inside `360x780` portrait without clipping at baseline ends or +/-80 deg angles.
@@ -279,6 +281,7 @@ pub struct AimVisual<'a> {
     pub power01: f32,
     pub show_slide_arrows: bool,
     pub strike_flash_t: f32,
+    pub reduced_motion: bool,
     pub state: &'a MatchState,
 }
 
@@ -429,6 +432,7 @@ impl BoardRenderer {
         };
         batch.clear();
 
+        self.build_pocket_highlights(&mut batch, &aim);
         self.build_active_guides(&mut batch, &aim);
         self.build_discs_and_molo(&mut batch, &aim);
         self.build_cue_stick(&mut batch, &aim);
@@ -436,6 +440,49 @@ impl BoardRenderer {
         batch.draw_all();
         self.dyn_meshes = batch.chunks;
         set_default_camera();
+    }
+
+    fn build_pocket_highlights(&mut self, batch: &mut MeshBatch, aim: &AimVisual<'_>) {
+        let state = aim.state;
+        for (pidx, &rem) in state.pocket_highlights.iter().enumerate() {
+            if rem <= 0.0 {
+                continue;
+            }
+            let elapsed = (HIGHLIGHT_DURATION_S - rem).max(0.0);
+            let pulse = if aim.reduced_motion {
+                0.85
+            } else {
+                0.45 + 0.55 * (elapsed * 10.5).sin().abs()
+            };
+            let fade = (rem / 0.35).clamp(0.0, 1.0);
+            let expand = if aim.reduced_motion {
+                0.002
+            } else {
+                0.006 * (1.0 - pulse)
+            };
+            let alpha_main = (235.0 * fade * (0.55 + 0.45 * pulse)).round() as u8;
+            let alpha_glow = (120.0 * fade * pulse).round() as u8;
+            let p = POCKETS[pidx];
+            // Draw above the 20 mm corner rail bolster so the full 360-deg pocket ring is visible.
+            push_flat_ring_2d(
+                batch.current(),
+                p,
+                R_POCKET - 0.0035 + expand,
+                R_POCKET + 0.0055 + expand,
+                RAIL_HEIGHT + 0.0014,
+                28,
+                rgba(82, 214, 126, alpha_main),
+            );
+            push_flat_ring_2d(
+                batch.current(),
+                p,
+                R_POCKET + 0.0055 + expand,
+                R_POCKET + 0.0135 + expand,
+                RAIL_HEIGHT + 0.0011,
+                28,
+                rgba(255, 232, 132, alpha_glow),
+            );
+        }
     }
 
     fn build_active_guides(&mut self, batch: &mut MeshBatch, aim: &AimVisual<'_>) {
@@ -549,7 +596,36 @@ impl BoardRenderer {
             if d.state != BodyState::OnBoard {
                 continue;
             }
-            if state.is_mummo_disc(d.id) {
+            let ret_rem = state.returned_disc_glow(d.id);
+            if ret_rem > 0.0 {
+                let elapsed = (HIGHLIGHT_DURATION_S - ret_rem).max(0.0);
+                let pulse = if aim.reduced_motion {
+                    0.9
+                } else {
+                    0.50 + 0.50 * (elapsed * 9.5).sin().abs()
+                };
+                let fade = (ret_rem / 0.35).clamp(0.0, 1.0);
+                let a_in = (238.0 * fade * (0.60 + 0.40 * pulse)).round() as u8;
+                let a_out = (130.0 * fade * pulse).round() as u8;
+                push_flat_ring_2d(
+                    batch.current(),
+                    d.pos,
+                    R_DISC + 0.0015,
+                    R_DISC + 0.0085,
+                    0.00115,
+                    24,
+                    rgba(255, 198, 64, a_in),
+                );
+                push_flat_ring_2d(
+                    batch.current(),
+                    d.pos,
+                    R_DISC + 0.0085,
+                    R_DISC + 0.0170,
+                    0.00095,
+                    24,
+                    rgba(255, 152, 32, a_out),
+                );
+            } else if state.is_mummo_disc(d.id) {
                 // Subtle warm amber indicator halo for obligated 2P Mummo pieces.
                 push_flat_ring_2d(
                     batch.current(),
@@ -561,7 +637,10 @@ impl BoardRenderer {
                     rgba(232, 138, 8, 215),
                 );
             }
-            let (base, rim_spec) = piece_palette(PieceColor::from_id(d.color_id));
+            let (base, mut rim_spec) = piece_palette(PieceColor::from_id(d.color_id));
+            if ret_rem > 0.0 {
+                rim_spec = (rim_spec + 0.35).min(0.95);
+            }
             push_turned_disc(
                 batch.current(),
                 d.pos,

@@ -306,8 +306,17 @@ impl PieceColor {
 pub const MAX_AIM_ANGLE_DEG: f32 = 80.0;
 pub const MIN_SHOT_POWER: f32 = 0.05;
 pub const FULL_PULL_SCREEN_FRAC: f32 = 0.25;
-/// Power curve exponent: power = t^1.4 for finer low/mid control.
+/// Power curve exponent: power = t^1.1.
 pub const POWER_CURVE_EXP: f32 = 1.1;
+
+/// Seconds to pause with all bodies at rest before showing the post-shot result banner.
+pub const POST_STOP_DELAY_S: f32 = 0.8;
+/// Seconds to show the post-shot result banner (tappable to dismiss) before switching turns.
+pub const BANNER_DURATION_S: f32 = 2.0;
+/// Seconds to pulse pocket rings and glow returned/restored pieces.
+pub const HIGHLIGHT_DURATION_S: f32 = 1.5;
+/// Seconds AI shows its stick and aim line before firing.
+pub const AI_AIM_DURATION_S: f32 = 0.7;
 
 /// Compute forward-clamped aim angle (`[-80°, +80°]`) and whether clamping occurred
 /// from a local-space pull vector (`molo_local - finger_local`, where `+Y` is straight forward).
@@ -321,7 +330,8 @@ pub fn clamp_aim_from_pull_local(pull_local: Vec2, fallback_deg: f32) -> (f32, b
     (clamped, raw_deg.abs() > MAX_AIM_ANGLE_DEG)
 }
 
-/// Map screen pull-back distance (`finger -> molo` in logical px) to `0.0..=1.0` over `35%` of `min(w, h)`.
+/// Map screen pull-back distance (`finger -> molo` in logical px) to `0.0..=1.0` over `25%` of `min(w, h)`.
+#[allow(dead_code)]
 pub fn power_from_pullback_px(pull_dist_px: f32, screen_w: f32, screen_h: f32) -> f32 {
     let full_span = (screen_w.min(screen_h) * FULL_PULL_SCREEN_FRAC).max(1.0);
     power_from_span(pull_dist_px, full_span)
@@ -370,6 +380,21 @@ impl MatchConfig {
             .iter()
             .copied()
             .find(|&s| self.is_human(s))
+    }
+
+    /// Returns `Some(seat)` when there is exactly one active human seat in the match,
+    /// allowing result banners to address the player directly as `"You"`.
+    pub fn single_human_seat(&self) -> Option<Seat> {
+        let mut found = None;
+        for &s in self.mode.active_seats() {
+            if self.is_human(s) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(s);
+            }
+        }
+        found
     }
 
     /// True when human players sit on two or more distinct competing sides/teams (pass-and-play).
@@ -473,11 +498,65 @@ pub struct MummoObligation {
     pub created_this_turn: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TeikkausDisq {
+    TouchedPieces,
+    MoloPocketed,
+    LeftBoard,
+    MissedFarRail,
+}
+
+impl TeikkausDisq {
+    pub fn reason(self) -> &'static str {
+        match self {
+            TeikkausDisq::TouchedPieces => "touched pieces",
+            TeikkausDisq::MoloPocketed => "molo pocketed",
+            TeikkausDisq::LeftBoard => "molo left board",
+            TeikkausDisq::MissedFarRail => "missed far rail",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TeikkausEntry {
     pub side: u8,
     pub seat: Seat,
     pub dist_to_baseline: Option<f32>,
+    pub disq: Option<TeikkausDisq>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PendingTransition {
+    NextTeikkausShooter,
+    StartRoundFromTeikkaus {
+        win_side: u8,
+        win_seat: Seat,
+        announcement: String,
+    },
+    ContinueTurn {
+        seat: Seat,
+        keep_norm_x: f32,
+    },
+    SwitchTurn {
+        next_seat: Seat,
+    },
+    StartUusinta {
+        tied_sides: Vec<u8>,
+        starter_side: u8,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum PostShotState {
+    Pause {
+        timer: f32,
+    },
+    Banner {
+        timer: f32,
+        text: String,
+        tone: BannerTone,
+        transition: PendingTransition,
+    },
 }
 
 /// Returns whether `world_pos` lies inside `seat`'s `pimeä` (between own rail and own baseline).
@@ -515,6 +594,12 @@ pub struct MatchState {
     pub teikkaus_results: Vec<TeikkausEntry>,
     pub is_molo_uusinta: bool,
     teikkaus_was_moving: bool,
+    pre_teikkaus_discs: Vec<Disc>,
+    teikkaus_touched_pieces: bool,
+
+    pub post_shot: Option<PostShotState>,
+    pub pocket_highlights: [f32; 4],
+    pub returned_highlights: Vec<(usize, f32)>,
 
     pub shot_count: u32,
     pub total_turns: u32,
@@ -550,6 +635,11 @@ impl MatchState {
             teikkaus_results: Vec::new(),
             is_molo_uusinta: false,
             teikkaus_was_moving: false,
+            pre_teikkaus_discs: Vec::new(),
+            teikkaus_touched_pieces: false,
+            post_shot: None,
+            pocket_highlights: [0.0; 4],
+            returned_highlights: Vec::new(),
             shot_count: 0,
             total_turns: 0,
             fouls_by_side: [0; 4],
@@ -577,6 +667,11 @@ impl MatchState {
         self.pocketed_total_by_side = [0; 4];
         self.winner_side = None;
         self.is_molo_uusinta = false;
+        self.pre_teikkaus_discs.clear();
+        self.teikkaus_touched_pieces = false;
+        self.post_shot = None;
+        self.pocket_highlights = [0.0; 4];
+        self.returned_highlights.clear();
 
         let num_sides = self.config.mode.num_sides();
         self.active_sides = (0..num_sides).collect();
@@ -602,10 +697,20 @@ impl MatchState {
         let num_sides = self.config.mode.num_sides();
         self.active_sides = (0..num_sides).collect();
         self.is_molo_uusinta = false;
+        self.teikkaus_was_moving = false;
+        self.teikkaus_touched_pieces = false;
+        self.post_shot = None;
+        self.pocket_highlights = [0.0; 4];
+        self.returned_highlights.clear();
         self.teikkaus_queue.clear();
         self.teikkaus_results.clear();
-        self.setup_rack_for_tier(UusintaTier::None, &self.active_sides.clone());
-        self.begin_round_play(0, Seat::South, "Teikkaus skipped — South starts!");
+        if !self.pre_teikkaus_discs.is_empty() {
+            self.world.discs = std::mem::take(&mut self.pre_teikkaus_discs);
+            self.world.stop_all();
+        } else {
+            self.setup_rack_for_tier(UusintaTier::None, &self.active_sides.clone());
+        }
+        self.begin_round_play(0, Seat::South, "Teikkaus skipped - South starts");
     }
 
     fn representative_seat_for_side(&self, side: u8) -> Seat {
@@ -641,14 +746,7 @@ impl MatchState {
 
     fn prepare_next_teikkaus_shooter(&mut self) {
         if let Some(&(_side, seat)) = self.teikkaus_queue.first() {
-            // Ensure rack is clean in case previous shooter disqualified by hitting a piece.
-            let active = self.active_sides.clone();
-            let tier = if self.is_molo_uusinta {
-                UusintaTier::Molo
-            } else {
-                self.uusinta
-            };
-            self.setup_rack_for_tier(tier, &active);
+            self.world.stop_all();
             self.active_seat = seat;
             self.phase = MatchPhase::Teikkaus;
             self.aim_angle_deg = 0.0;
@@ -663,18 +761,62 @@ impl MatchState {
             } else {
                 "Teikkaus"
             };
-            self.status_text = format!(
-                "{title} ({}): bank off far rail near your line",
-                seat.name()
-            );
+            self.status_text = format!("{title}: {}", self.seat_turn_phrase(seat));
             self.banner_tone = BannerTone::Neutral;
         } else {
-            self.finish_teikkaus();
+            let (win_side, win_seat, msg, _) = self.compute_teikkaus_summary();
+            if self.is_molo_uusinta {
+                self.declare_winner(
+                    win_side,
+                    &format!("{} wins Molo-Uusinta!", self.config.mode.side_name(win_side)),
+                );
+            } else {
+                self.begin_round_play(win_side, win_seat, &msg);
+            }
         }
     }
 
-    fn finish_teikkaus(&mut self) {
-        // Pick smallest valid distance to own baseline.
+    fn seat_subject_cap(&self, seat: Seat) -> &'static str {
+        if self.config.single_human_seat() == Some(seat) {
+            "You"
+        } else {
+            seat.name()
+        }
+    }
+
+    fn seat_starts_phrase(&self, seat: Seat) -> String {
+        if self.config.single_human_seat() == Some(seat) {
+            "you start".to_owned()
+        } else {
+            format!("{} starts", seat.name())
+        }
+    }
+
+    fn seat_turn_phrase(&self, seat: Seat) -> String {
+        if self.config.single_human_seat() == Some(seat) {
+            "your turn".to_owned()
+        } else {
+            format!("{}'s turn", seat.name())
+        }
+    }
+
+    fn seat_shot_phrase(&self, seat: Seat) -> String {
+        if self.config.single_human_seat() == Some(seat) {
+            "your shot".to_owned()
+        } else {
+            format!("{}'s shot", seat.name())
+        }
+    }
+
+    fn seat_shoot_again_phrase(&self, seat: Seat) -> String {
+        if self.config.single_human_seat() == Some(seat) {
+            "shoot again".to_owned()
+        } else {
+            format!("{} shoots again", seat.name())
+        }
+    }
+
+    fn compute_teikkaus_summary(&self) -> (u8, Seat, String, BannerTone) {
         let mut best: Option<TeikkausEntry> = None;
         for entry in &self.teikkaus_results {
             if let Some(d) = entry.dist_to_baseline {
@@ -688,46 +830,43 @@ impl MatchState {
             }
         }
 
-        if self.is_molo_uusinta {
-            let winner = best
-                .map(|b| b.side)
-                .unwrap_or_else(|| self.active_sides.first().copied().unwrap_or(0));
-            self.declare_winner(
-                winner,
-                &format!(
-                    "{} wins Molo-Uusinta!",
-                    self.config.mode.side_name(winner)
-                ),
-            );
-            return;
-        }
-
-        let (win_side, win_seat, msg) = if let Some(b) = best {
-            let cm = (b.dist_to_baseline.unwrap_or(0.0) * 100.0).round() as i32;
-            (
-                b.side,
-                b.seat,
-                format!(
-                    "{} won Teikkaus ({cm} cm from line) and shoots first!",
-                    b.seat.name()
-                ),
-            )
+        let (win_side, win_seat) = if let Some(b) = best {
+            (b.side, b.seat)
         } else {
             let s0 = self.active_sides.first().copied().unwrap_or(0);
-            let seat0 = self.representative_seat_for_side(s0);
-            (
-                s0,
-                seat0,
-                format!(
-                    "All Teikkaus shots disqualified — {} starts!",
-                    seat0.name()
-                ),
-            )
+            (s0, self.representative_seat_for_side(s0))
         };
 
-        let active = self.active_sides.clone();
-        self.setup_rack_for_tier(UusintaTier::None, &active);
-        self.begin_round_play(win_side, win_seat, &msg);
+        let compact_dq = self.teikkaus_results.len() > 2;
+        let parts: Vec<String> = self
+            .teikkaus_results
+            .iter()
+            .map(|e| {
+                let who = self.seat_subject_cap(e.seat);
+                if let Some(d) = e.dist_to_baseline {
+                    let cm = (d * 100.0).round() as i32;
+                    format!("{who}: {cm} cm")
+                } else {
+                    let why = e.disq.unwrap_or(TeikkausDisq::MissedFarRail).reason();
+                    if compact_dq {
+                        format!("{who}: DQ ({why})")
+                    } else {
+                        format!("{who}: disqualified ({why})")
+                    }
+                }
+            })
+            .collect();
+
+        let starter = self.seat_starts_phrase(win_seat);
+        let msg = format!("{} - {starter}", parts.join(", "));
+        let tone = if self.config.single_human_seat() == Some(win_seat) && best.is_some() {
+            BannerTone::Good
+        } else if best.is_none() {
+            BannerTone::Warn
+        } else {
+            BannerTone::Neutral
+        };
+        (win_side, win_seat, msg, tone)
     }
 
     fn begin_round_play(&mut self, starter_side: u8, starter_seat: Seat, announcement: &str) {
@@ -906,12 +1045,14 @@ impl MatchState {
     /// Attempt a forward stroke using a world-space velocity vector.
     /// Returns `Err` without firing if the stroke does not have a positive forward component.
     pub fn execute_shot_world(&mut self, vel: Vec2) -> Result<(), &'static str> {
-        if self.phase != MatchPhase::Aim && self.phase != MatchPhase::Teikkaus {
+        if (self.phase != MatchPhase::Aim && self.phase != MatchPhase::Teikkaus)
+            || self.post_shot.is_some()
+        {
             return Err("Cannot shoot right now");
         }
         let local_vel = self.active_seat.world_to_local(vel);
         if local_vel.y <= 0.005 {
-            self.status_text = "Forward shots only — aim across the board".to_owned();
+            self.status_text = "Forward shots only".to_owned();
             self.banner_tone = BannerTone::Warn;
             return Err("Forward shots only");
         }
@@ -920,12 +1061,16 @@ impl MatchState {
         let speed = vel.length().clamp(0.05 * v_max, v_max);
         let final_vel = vel.normalize() * speed;
 
-        self.snapshot_pre_shot_pimea();
-        self.world.begin_shot(final_vel);
-        self.shot_count += 1;
+        self.post_shot = None;
         if self.phase == MatchPhase::Teikkaus {
             self.teikkaus_was_moving = true;
+            self.teikkaus_touched_pieces = false;
+            self.pre_teikkaus_discs = self.world.discs.clone();
+        } else {
+            self.snapshot_pre_shot_pimea();
         }
+        self.world.begin_shot(final_vel);
+        self.shot_count += 1;
         self.phase = MatchPhase::Moving;
         Ok(())
     }
@@ -966,56 +1111,252 @@ impl MatchState {
         }
     }
 
-    /// Advance moving discs by `frame_dt`, automatically resolving turn rules once settled.
+    /// Advance moving discs, post-shot timers, and visual highlights by `frame_dt`.
     pub fn step_frame(&mut self, frame_dt: f32) -> StepAudio {
+        self.tick_highlights(frame_dt);
+
+        if let Some(post) = self.post_shot.take() {
+            match post {
+                PostShotState::Pause { timer } => {
+                    let rem = timer - frame_dt;
+                    if rem <= 0.0 {
+                        let over = -rem;
+                        self.enter_post_shot_banner();
+                        if over > 0.0 {
+                            self.tick_highlights(over);
+                            if let Some(PostShotState::Banner {
+                                timer: b_timer,
+                                text,
+                                tone,
+                                transition,
+                            }) = self.post_shot.take()
+                            {
+                                let b_rem = b_timer - over;
+                                if b_rem <= 0.0 {
+                                    self.commit_transition(transition);
+                                } else {
+                                    self.post_shot = Some(PostShotState::Banner {
+                                        timer: b_rem,
+                                        text,
+                                        tone,
+                                        transition,
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        self.post_shot = Some(PostShotState::Pause { timer: rem });
+                    }
+                }
+                PostShotState::Banner {
+                    timer,
+                    text,
+                    tone,
+                    transition,
+                } => {
+                    let rem = timer - frame_dt;
+                    if rem <= 0.0 {
+                        self.commit_transition(transition);
+                    } else {
+                        self.post_shot = Some(PostShotState::Banner {
+                            timer: rem,
+                            text,
+                            tone,
+                            transition,
+                        });
+                    }
+                }
+            }
+            return StepAudio::default();
+        }
+
         if self.phase != MatchPhase::Moving {
             return StepAudio::default();
         }
         let audio = self.world.step_frame(frame_dt);
         if self.world.is_settled() {
             self.world.stop_all();
-            self.on_shot_settled();
+            self.begin_post_shot_pause();
         }
         audio
+    }
+
+    fn tick_highlights(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        for h in &mut self.pocket_highlights {
+            *h = (*h - dt).max(0.0);
+        }
+        for (_, t) in &mut self.returned_highlights {
+            *t -= dt;
+        }
+        self.returned_highlights.retain(|(_, t)| *t > 0.0);
+    }
+
+    fn mark_returned_highlight(&mut self, disc_id: usize) {
+        if let Some((_, t)) = self
+            .returned_highlights
+            .iter_mut()
+            .find(|(id, _)| *id == disc_id)
+        {
+            *t = HIGHLIGHT_DURATION_S;
+        } else {
+            self.returned_highlights
+                .push((disc_id, HIGHLIGHT_DURATION_S));
+        }
+    }
+
+    pub fn returned_disc_glow(&self, disc_id: usize) -> f32 {
+        self.returned_highlights
+            .iter()
+            .find(|(id, _)| *id == disc_id)
+            .map(|(_, t)| *t)
+            .unwrap_or(0.0)
+    }
+
+    pub fn active_banner(&self) -> Option<(&str, BannerTone, f32)> {
+        match &self.post_shot {
+            Some(PostShotState::Banner {
+                timer, text, tone, ..
+            }) => Some((text.as_str(), *tone, *timer)),
+            _ => None,
+        }
+    }
+
+    pub fn has_active_banner(&self) -> bool {
+        matches!(self.post_shot, Some(PostShotState::Banner { .. }))
+    }
+
+    pub fn is_post_shot_busy(&self) -> bool {
+        self.post_shot.is_some()
+    }
+
+    pub fn is_in_teikkaus(&self) -> bool {
+        self.phase == MatchPhase::Teikkaus || self.teikkaus_was_moving
+    }
+
+    /// Dismiss an active post-shot result banner early (e.g. on tap) and commit the turn switch.
+    pub fn dismiss_banner(&mut self) -> bool {
+        if let Some(PostShotState::Banner { transition, .. }) = self.post_shot.take() {
+            self.commit_transition(transition);
+            true
+        } else {
+            false
+        }
     }
 
     /// Run an active shot immediately to completion (useful for deterministic unit tests).
     #[allow(dead_code)]
     pub fn settle_immediately(&mut self) {
         while self.phase == MatchPhase::Moving {
+            if self.post_shot.is_some() {
+                self.step_frame(POST_STOP_DELAY_S + BANNER_DURATION_S + 0.1);
+                break;
+            }
             self.world.step_dt(crate::physics::DT);
             if self.world.is_settled() {
                 self.world.stop_all();
-                self.on_shot_settled();
+                self.begin_post_shot_pause();
+                self.step_frame(POST_STOP_DELAY_S + BANNER_DURATION_S + 0.1);
                 break;
             }
         }
     }
 
-    fn on_shot_settled(&mut self) {
+    fn begin_post_shot_pause(&mut self) {
+        if self.teikkaus_was_moving {
+            // Immediately restore any disturbed/pocketed/off-board pieces to pre-shot positions.
+            let mut disturbed_ids = Vec::new();
+            for d in &self.world.discs {
+                if self.world.report.disc_was_moved_or_hit(d.id, &self.world.discs)
+                    || d.state != BodyState::OnBoard
+                {
+                    disturbed_ids.push(d.id);
+                }
+            }
+            self.teikkaus_touched_pieces =
+                self.world.report.molo_hit_any_disc || !disturbed_ids.is_empty();
+            if !self.pre_teikkaus_discs.is_empty() && self.teikkaus_touched_pieces {
+                self.world.discs = self.pre_teikkaus_discs.clone();
+                for id in disturbed_ids {
+                    self.mark_returned_highlight(id);
+                }
+            }
+            self.world.report.recent_drops.retain(|ev| ev.is_molo);
+        }
+        self.post_shot = Some(PostShotState::Pause {
+            timer: POST_STOP_DELAY_S,
+        });
+    }
+
+    fn enter_post_shot_banner(&mut self) {
         if self.teikkaus_was_moving {
             self.teikkaus_was_moving = false;
-            self.resolve_teikkaus_shot();
+            self.resolve_teikkaus_shot_into_banner();
         } else {
-            self.resolve_play_shot();
+            self.resolve_play_shot_into_banner();
         }
     }
 
-    fn resolve_teikkaus_shot(&mut self) {
+    fn commit_transition(&mut self, transition: PendingTransition) {
+        match transition {
+            PendingTransition::NextTeikkausShooter => {
+                self.prepare_next_teikkaus_shooter();
+            }
+            PendingTransition::StartRoundFromTeikkaus {
+                win_side,
+                win_seat,
+                announcement,
+            } => {
+                self.pre_teikkaus_discs.clear();
+                self.begin_round_play(win_side, win_seat, &announcement);
+            }
+            PendingTransition::ContinueTurn { seat, keep_norm_x } => {
+                self.active_seat = seat;
+                self.phase = MatchPhase::Aim;
+                self.place_molo_norm(keep_norm_x);
+            }
+            PendingTransition::SwitchTurn { next_seat } => {
+                let next_side = self.config.mode.seat_side(next_seat);
+                self.active_seat = next_seat;
+                self.turns_started[next_side as usize] += 1;
+                self.total_turns += 1;
+                self.phase = MatchPhase::Aim;
+                self.aim_angle_deg = 0.0;
+                self.place_molo_norm(0.0);
+            }
+            PendingTransition::StartUusinta {
+                tied_sides,
+                starter_side,
+            } => {
+                self.start_uusinta(&tied_sides, starter_side);
+            }
+        }
+    }
+
+    fn resolve_teikkaus_shot_into_banner(&mut self) {
         let Some((side, seat)) = self.teikkaus_queue.first().copied() else {
-            self.finish_teikkaus();
+            self.prepare_next_teikkaus_shooter();
             return;
         };
         self.teikkaus_queue.remove(0);
 
         let far_rail = seat.opposite_rail() as usize;
         let hit_far = self.world.report.molo_rails_hit[far_rail];
-        let disqualified = self.world.report.molo_hit_any_disc
-            || self.world.report.molo_pocketed
-            || self.world.report.molo_left_board
-            || !hit_far;
+        let disq = if self.teikkaus_touched_pieces || self.world.report.molo_hit_any_disc {
+            Some(TeikkausDisq::TouchedPieces)
+        } else if self.world.report.molo_pocketed {
+            Some(TeikkausDisq::MoloPocketed)
+        } else if self.world.report.molo_left_board {
+            Some(TeikkausDisq::LeftBoard)
+        } else if !hit_far {
+            Some(TeikkausDisq::MissedFarRail)
+        } else {
+            None
+        };
 
-        let dist = if disqualified {
+        let dist = if disq.is_some() {
             None
         } else {
             let local_molo = seat.world_to_local(self.world.molo.pos);
@@ -1026,27 +1367,73 @@ impl MatchState {
             side,
             seat,
             dist_to_baseline: dist,
+            disq,
         });
 
-        self.prepare_next_teikkaus_shooter();
+        if let Some(&(_next_side, next_seat)) = self.teikkaus_queue.first() {
+            let who = self.seat_subject_cap(seat);
+            let next_shot = self.seat_shot_phrase(next_seat);
+            let (text, tone) = if let Some(d) = dist {
+                let cm = (d * 100.0).round() as i32;
+                (format!("{who}: {cm} cm - {next_shot}"), BannerTone::Neutral)
+            } else {
+                let why = disq.unwrap_or(TeikkausDisq::MissedFarRail).reason();
+                (
+                    format!("{who}: disqualified ({why}) - {next_shot}"),
+                    BannerTone::Warn,
+                )
+            };
+            self.status_text = text.clone();
+            self.banner_tone = tone;
+            self.post_shot = Some(PostShotState::Banner {
+                timer: BANNER_DURATION_S,
+                text,
+                tone,
+                transition: PendingTransition::NextTeikkausShooter,
+            });
+        } else {
+            let (win_side, win_seat, summary, tone) = self.compute_teikkaus_summary();
+            if self.is_molo_uusinta {
+                self.pre_teikkaus_discs.clear();
+                self.declare_winner(
+                    win_side,
+                    &format!("{} wins Molo-Uusinta!", self.config.mode.side_name(win_side)),
+                );
+                return;
+            }
+            self.status_text = summary.clone();
+            self.banner_tone = tone;
+            self.post_shot = Some(PostShotState::Banner {
+                timer: BANNER_DURATION_S,
+                text: summary.clone(),
+                tone,
+                transition: PendingTransition::StartRoundFromTeikkaus {
+                    win_side,
+                    win_seat,
+                    announcement: summary,
+                },
+            });
+        }
     }
 
-    fn resolve_play_shot(&mut self) {
+    fn resolve_play_shot_into_banner(&mut self) {
         let report: ShotReport = self.world.report.clone();
         let shooter_seat = self.active_seat;
         let shooter_side = self.active_side();
 
-        // Count pocketed pieces per side.
+        // Count pocketed pieces per side & pulse every pocket that received pieces.
         let mut newly_pocketed_own = 0usize;
         let mut newly_pocketed_opp = 0usize;
-        for &(_id, side, _pidx) in &report.pocketed_discs {
+        for &(_id, side, pidx) in &report.pocketed_discs {
             self.pocketed_total_by_side[side as usize] += 1;
+            self.pocket_highlights[pidx.min(3)] = HIGHLIGHT_DURATION_S;
             if side == shooter_side {
                 newly_pocketed_own += 1;
             } else {
                 newly_pocketed_opp += 1;
             }
         }
+        let raw_own_pocketed = newly_pocketed_own;
 
         // Determine piece movement & wrong-piece-only hit before mutating board for penalties.
         let mut own_moved = newly_pocketed_own > 0;
@@ -1079,14 +1466,11 @@ impl MatchState {
             self.fouls_by_side[shooter_side as usize] += 1;
         }
 
-        let mut notes: Vec<String> = Vec::new();
-
         // 1. Return any Lintu pieces to the clearest spot inside the centre circle.
         if lintu_foul {
             for &(disc_id, _side) in &report.left_board_discs {
                 self.return_disc_to_center_circle(disc_id);
             }
-            notes.push("Lintu! Piece placed in centre circle".to_owned());
         }
 
         // 2. Pay off existing debt (`velka`) using newly pocketed own pieces.
@@ -1097,37 +1481,24 @@ impl MatchState {
             debt_paid += 1;
             self.return_one_pocketed_piece_to_opposite_rail(shooter_side, shooter_seat);
         }
-        if debt_paid > 0 {
-            notes.push(format!("Paid {debt_paid} debt piece to rail"));
-        }
 
         // 3. Apply Molo / Kotka penalty (return 1 own pocketed piece or add 1 debt).
+        let mut molo_returned = false;
         if molo_foul {
-            let label = if report.molo_left_board {
-                "Kotka! Molo left board"
-            } else {
-                "Molo pocketed!"
-            };
             if self.return_one_pocketed_piece_to_opposite_rail(shooter_side, shooter_seat) {
-                notes.push(format!("{label} — 1 piece returned"));
+                molo_returned = true;
             } else {
                 self.debt[shooter_side as usize] =
                     self.debt[shooter_side as usize].saturating_add(1);
-                notes.push(format!("{label} — +1 debt (velka)"));
             }
-        }
-
-        if wrong_piece_foul && !molo_foul && !lintu_foul {
-            notes.push("Foul: hit opponent piece only".to_owned());
         }
 
         // 4. Update 2-Player Mummo state (clear rescued mummos & detect newly created mummos).
         let mut mummo_win_blocked = false;
+        let mut mummo_created = false;
         if self.config.mode == GameMode::TwoPlayer {
-            self.update_mummos_after_shot(shooter_side, shooter_seat, &mut notes);
+            mummo_created = self.update_mummos_after_shot(shooter_side, shooter_seat);
 
-            // Win prevention: if shooter cleared their last piece while still owing a mummo,
-            // return their last pocketed piece to the opposite rail (like a molo foul).
             let owes_mummo = self
                 .mummos
                 .iter()
@@ -1138,7 +1509,6 @@ impl MatchState {
             {
                 self.return_one_pocketed_piece_to_opposite_rail(shooter_side, shooter_seat);
                 mummo_win_blocked = true;
-                notes.push("Uncleared Mummo! Last piece returned to rail".to_owned());
             }
         }
 
@@ -1161,7 +1531,6 @@ impl MatchState {
                 let opp_had_fewer_turns =
                     self.turns_started[opp_side as usize] < self.turns_started[shooter_side as usize];
                 if opp_had_fewer_turns {
-                    // Shooter started the round (or is ahead in turns) and pocketed opponent's last piece -> opponent wins!
                     let msg = format!(
                         "{} wins! (Opponent pocketed final piece)",
                         self.config.mode.side_name(opp_side)
@@ -1186,43 +1555,153 @@ impl MatchState {
             }
         }
 
-        // If shooter is now clear, their turn is complete — evaluate win / catch-up / Uusinta.
-        if shooter_clear {
-            self.end_turn_and_advance(shooter_side, notes);
-            return;
-        }
-
-        // 7. Turn continuation: continues iff shooter pocketed >= 1 own piece (even if paid toward debt?
-        // Wait: in Kemistikilta rules, pocketing one or more of your own pieces without fouling continues your turn!)
-        let pocketed_any_own_raw = report
-            .pocketed_discs
-            .iter()
-            .any(|&(_id, side, _)| side == shooter_side);
-        if pocketed_any_own_raw && !any_foul && !mummo_win_blocked {
-            self.phase = MatchPhase::Aim;
-            self.place_molo_norm(self.molo_norm_x);
-            self.banner_tone = BannerTone::Good;
-            self.status_text = if notes.is_empty() {
-                format!("Nice shot! {} shoots again", shooter_seat.name())
+        // 7. Turn continuation: continues iff shooter pocketed >= 1 own piece without foul and still has pieces.
+        if !shooter_clear && raw_own_pocketed > 0 && !any_foul && !mummo_win_blocked {
+            let own_col = self
+                .config
+                .mode
+                .side_color(shooter_side)
+                .name()
+                .to_lowercase();
+            let again = self.seat_shoot_again_phrase(shooter_seat);
+            let text = if debt_paid > 0 {
+                format!("Pocketed {raw_own_pocketed} {own_col} (paid debt) - {again}")
+            } else if mummo_created {
+                format!("Pocketed {raw_own_pocketed} {own_col} (Mummo: 3 turns) - {again}")
             } else {
-                format!("{} — shoot again", notes.join(" · "))
+                format!("Pocketed {raw_own_pocketed} {own_col} - {again}")
             };
+            self.banner_tone = BannerTone::Good;
+            self.status_text = text.clone();
+            self.post_shot = Some(PostShotState::Banner {
+                timer: BANNER_DURATION_S,
+                text,
+                tone: BannerTone::Good,
+                transition: PendingTransition::ContinueTurn {
+                    seat: shooter_seat,
+                    keep_norm_x: self.molo_norm_x,
+                },
+            });
             return;
         }
 
-        // Otherwise turn ends.
-        self.end_turn_and_advance(shooter_side, notes);
+        // Otherwise turn ends: tick 2P mummo countdowns and compute next seat / catch-up / winner.
+        let mummo_expired = self.tick_mummos_on_turn_end(shooter_side);
+
+        if let Some(target_turns) = self.catch_up_target_turns {
+            if let Some(next_seat) = self.find_next_catch_up_seat(target_turns) {
+                let catch_who = if self.config.single_human_seat() == Some(next_seat) {
+                    "your catch-up turn".to_owned()
+                } else {
+                    format!("catch-up turn for {}", next_seat.name())
+                };
+                let text = format!("All pieces cleared - {catch_who}");
+                self.banner_tone = BannerTone::Warn;
+                self.status_text = text.clone();
+                self.post_shot = Some(PostShotState::Banner {
+                    timer: BANNER_DURATION_S,
+                    text,
+                    tone: BannerTone::Warn,
+                    transition: PendingTransition::SwitchTurn { next_seat },
+                });
+                return;
+            }
+
+            if self.cleared_sides.len() == 1 {
+                let winner = self.cleared_sides[0];
+                let msg = format!("{} wins the match!", self.config.mode.side_name(winner));
+                self.declare_winner(winner, &msg);
+                return;
+            } else if self.cleared_sides.len() >= 2 {
+                let tied = self.cleared_sides.clone();
+                let starter_side = *tied.last().unwrap();
+                let next_tier = self.uusinta.next();
+                let starter_seat = self.representative_seat_for_side(starter_side);
+                let starter_phrase = self.seat_starts_phrase(starter_seat);
+                let text = if next_tier == UusintaTier::Molo {
+                    format!("Tied! Molo tiebreaker - {starter_phrase}")
+                } else {
+                    format!(
+                        "Tied! Tiebreaker ({} pieces) - {starter_phrase}",
+                        next_tier.pieces_per_side()
+                    )
+                };
+                self.banner_tone = BannerTone::Warn;
+                self.status_text = text.clone();
+                self.post_shot = Some(PostShotState::Banner {
+                    timer: BANNER_DURATION_S,
+                    text,
+                    tone: BannerTone::Warn,
+                    transition: PendingTransition::StartUusinta {
+                        tied_sides: tied,
+                        starter_side,
+                    },
+                });
+                return;
+            }
+        }
+
+        let next_seat = self.find_next_regular_seat();
+        let next_turn = self.seat_turn_phrase(next_seat);
+        let (text, tone) = if molo_foul {
+            let cause = if report.molo_left_board {
+                "molo left board"
+            } else {
+                "molo pocketed"
+            };
+            let pen = if molo_returned {
+                "1 piece returned"
+            } else {
+                "+1 debt"
+            };
+            (format!("Foul: {cause} - {pen}"), BannerTone::Warn)
+        } else if lintu_foul {
+            (
+                "Foul: piece left board - placed in centre".to_owned(),
+                BannerTone::Warn,
+            )
+        } else if mummo_win_blocked {
+            (
+                "Foul: uncleared mummo - 1 piece returned".to_owned(),
+                BannerTone::Warn,
+            )
+        } else if wrong_piece_foul {
+            (
+                format!("Foul: hit opponent piece only - {next_turn}"),
+                BannerTone::Warn,
+            )
+        } else if mummo_expired {
+            (
+                format!("Mummo expired - pocketed for opponent ({next_turn})"),
+                BannerTone::Warn,
+            )
+        } else if mummo_created {
+            (
+                format!("Mummo! Clear within 3 turns - {next_turn}"),
+                BannerTone::Warn,
+            )
+        } else if newly_pocketed_opp > 0 {
+            (
+                format!("Pocketed opponent piece - {next_turn}"),
+                BannerTone::Warn,
+            )
+        } else {
+            (format!("Nothing pocketed - {next_turn}"), BannerTone::Neutral)
+        };
+
+        self.banner_tone = tone;
+        self.status_text = text.clone();
+        self.post_shot = Some(PostShotState::Banner {
+            timer: BANNER_DURATION_S,
+            text,
+            tone,
+            transition: PendingTransition::SwitchTurn { next_seat },
+        });
     }
 
-    fn update_mummos_after_shot(
-        &mut self,
-        shooter_side: u8,
-        shooter_seat: Seat,
-        notes: &mut Vec<String>,
-    ) {
+    fn update_mummos_after_shot(&mut self, shooter_side: u8, shooter_seat: Seat) -> bool {
         // Remove any mummos whose disc left the board/pocketed or moved out of victim's pimeä.
         let discs = &self.world.discs;
-        let before_count = self.mummos.len();
         self.mummos.retain(|m| {
             discs
                 .iter()
@@ -1230,11 +1709,9 @@ impl MatchState {
                 .map(|d| is_in_pimea(d.pos, m.victim_seat))
                 .unwrap_or(false)
         });
-        if self.mummos.len() < before_count {
-            notes.push("Mummo cleared!".to_owned());
-        }
 
         // Detect newly knocked opponent pieces into opponent's pimeä.
+        let mut created = false;
         let opp_seat = shooter_seat.next_in_mode(GameMode::TwoPlayer);
         for &(disc_id, was_in_pimea) in &self.pre_shot_opp_pimea {
             if was_in_pimea {
@@ -1256,15 +1733,16 @@ impl MatchState {
                         turns_left: 3,
                         created_this_turn: true,
                     });
-                    notes.push("Mummo! Clear it within 3 turns".to_owned());
+                    created = true;
                 }
             }
         }
+        created
     }
 
-    fn tick_mummos_on_turn_end(&mut self, ending_side: u8, notes: &mut Vec<String>) {
+    fn tick_mummos_on_turn_end(&mut self, ending_side: u8) -> bool {
         if self.config.mode != GameMode::TwoPlayer {
-            return;
+            return false;
         }
         let mut expired_ids: Vec<(usize, Seat)> = Vec::new();
         for m in &mut self.mummos {
@@ -1281,6 +1759,7 @@ impl MatchState {
             }
         }
 
+        let mut any_expired = false;
         for (disc_id, victim_seat) in expired_ids {
             self.mummos.retain(|m| m.disc_id != disc_id);
             if let Some(d) = self
@@ -1293,9 +1772,9 @@ impl MatchState {
                 d.vel = Vec2::ZERO;
                 let victim_side = self.config.mode.seat_side(victim_seat);
                 self.pocketed_total_by_side[victim_side as usize] += 1;
-                notes.push("Mummo expired (3 turns) — pocketed for opponent!".to_owned());
+                self.pocket_highlights[0] = HIGHLIGHT_DURATION_S;
+                any_expired = true;
 
-                // Check if that expired mummo cleared the opponent's final piece!
                 if !self.cleared_sides.contains(&victim_side)
                     && self.side_is_completely_clear(victim_side)
                 {
@@ -1307,68 +1786,7 @@ impl MatchState {
                 }
             }
         }
-    }
-
-    fn end_turn_and_advance(&mut self, ending_side: u8, mut notes: Vec<String>) {
-        // Tick 2P mummo countdowns at the end of `ending_side`'s turn.
-        self.tick_mummos_on_turn_end(ending_side, &mut notes);
-
-        // Check catch-up / round completion if at least one side has cleared all pieces.
-        if let Some(target_turns) = self.catch_up_target_turns {
-            // Find next clockwise seat whose side is still participating, not yet cleared,
-            // and has taken fewer than `target_turns` turns!
-            if let Some(next_seat) = self.find_next_catch_up_seat(target_turns) {
-                let next_side = self.config.mode.seat_side(next_seat);
-                self.active_seat = next_seat;
-                self.turns_started[next_side as usize] += 1;
-                self.total_turns += 1;
-                self.phase = MatchPhase::Aim;
-                self.aim_angle_deg = 0.0;
-                self.place_molo_norm(0.0);
-                self.banner_tone = BannerTone::Warn;
-                let prefix = if notes.is_empty() {
-                    String::new()
-                } else {
-                    format!("{} · ", notes.join(" · "))
-                };
-                self.status_text = format!(
-                    "{prefix}Catch-up turn (Tasoittava) for {}!",
-                    next_seat.name()
-                );
-                return;
-            }
-
-            // No catch-up turns remain! Resolve winner or Uusinta tiebreaker.
-            if self.cleared_sides.len() == 1 {
-                let winner = self.cleared_sides[0];
-                let msg = format!("{} wins the match!", self.config.mode.side_name(winner));
-                self.declare_winner(winner, &msg);
-                return;
-            } else if self.cleared_sides.len() >= 2 {
-                let tied = self.cleared_sides.clone();
-                let starter_side = *tied.last().unwrap();
-                self.start_uusinta(&tied, starter_side);
-                return;
-            }
-        }
-
-        // Normal turn rotation to the next active seat clockwise.
-        let next_seat = self.find_next_regular_seat();
-        let next_side = self.config.mode.seat_side(next_seat);
-        self.active_seat = next_seat;
-        self.turns_started[next_side as usize] += 1;
-        self.total_turns += 1;
-        self.phase = MatchPhase::Aim;
-        self.aim_angle_deg = 0.0;
-        self.place_molo_norm(0.0);
-
-        if notes.is_empty() {
-            self.banner_tone = BannerTone::Neutral;
-            self.status_text = format!("{}'s turn", next_seat.name());
-        } else {
-            self.banner_tone = BannerTone::Warn;
-            self.status_text = format!("{} · {}'s turn", notes.join(" · "), next_seat.name());
-        }
+        any_expired
     }
 
     fn find_next_regular_seat(&self) -> Seat {
@@ -1446,6 +1864,7 @@ impl MatchState {
             d.vel = Vec2::ZERO;
             d.state = BodyState::OnBoard;
         }
+        self.mark_returned_highlight(disc_id);
     }
 
     fn find_open_center_circle_spot(&self, ignore_id: usize) -> Vec2 {
@@ -1497,6 +1916,7 @@ impl MatchState {
             d.vel = Vec2::ZERO;
             d.state = BodyState::OnBoard;
         }
+        self.mark_returned_highlight(disc_id);
         true
     }
 
@@ -1538,6 +1958,14 @@ impl MatchState {
     }
 
     pub fn remaining_for_side(&self, side: u8) -> usize {
+        if self.is_in_teikkaus() {
+            let src = if !self.pre_teikkaus_discs.is_empty() {
+                &self.pre_teikkaus_discs
+            } else {
+                &self.world.discs
+            };
+            return src.iter().filter(|d| d.side == side).count();
+        }
         self.world
             .discs
             .iter()
@@ -1547,6 +1975,14 @@ impl MatchState {
 
     pub fn remaining_by_color(&self, color: PieceColor) -> usize {
         let cid = color as u8;
+        if self.is_in_teikkaus() {
+            let src = if !self.pre_teikkaus_discs.is_empty() {
+                &self.pre_teikkaus_discs
+            } else {
+                &self.world.discs
+            };
+            return src.iter().filter(|d| d.color_id == cid).count();
+        }
         self.world
             .discs
             .iter()
@@ -2249,5 +2685,173 @@ mod tests {
         assert!((power_from_span(40.0, 40.0) - 1.0).abs() < 1e-6);
     }
 
+    #[test]
+    fn teikkaus_restores_disturbed_and_pocketed_pieces_to_pre_shot_positions() {
+        let mut cfg = MatchConfig::default(); // South human vs North AI
+        cfg.seat_human = [true, false, false, false];
+        let mut m = MatchState::new(cfg);
+        assert_eq!(m.phase, MatchPhase::Teikkaus);
 
+        // Place one Red piece right in front of NE pocket at a custom pre-shot position
+        // so South's teikkaus shot will knock it into the pocket AND scatter another piece.
+        // Place disc 0 directly on the line into NE pocket (so it gets pocketed mid-teikkaus)
+        // and disc 1 where the deflected molo strikes and scatters it.
+        m.place_molo_norm(0.5);
+        let p_ne = POCKETS[2];
+        let dir = (p_ne - m.world.molo.pos).normalize();
+        m.world.discs[0].pos = p_ne - dir * 0.25;
+        m.world.discs[1].pos = p_ne - dir * 0.18 + vec2(-0.055, 0.01);
+        let expected_positions: Vec<(usize, Vec2)> =
+            m.world.discs.iter().map(|d| (d.id, d.pos)).collect();
+
+        m.execute_shot_world(dir * 2.10).unwrap();
+
+        // Step frame-by-frame until physics stops; verify remaining never drops below 8 even mid-shot!
+        let mut saw_raw_pocket_mid_shot = false;
+        for _ in 0..900 {
+            if m.post_shot.is_some() {
+                break;
+            }
+            m.step_frame(1.0 / 60.0);
+            if m.world
+                .discs
+                .iter()
+                .any(|d| matches!(d.state, BodyState::Pocketed { .. }))
+            {
+                saw_raw_pocket_mid_shot = true;
+            }
+            assert_eq!(
+                m.remaining_by_color(PieceColor::Red),
+                8,
+                "remaining red count must never drop during teikkaus"
+            );
+            assert_eq!(m.pocketed_total_by_side, [0, 0, 0, 0]);
+        }
+        assert!(
+            saw_raw_pocket_mid_shot,
+            "test setup must genuinely pocket a piece mid-teikkaus"
+        );
+        assert!(
+            m.post_shot.is_some(),
+            "shot should have entered post-stop pause"
+        );
+
+        // Immediately upon stopping, all disturbed/pocketed discs must be restored to pre-shot positions.
+        for (id, pre_pos) in &expected_positions {
+            let d = m.world.discs.iter().find(|d| d.id == *id).unwrap();
+            assert_eq!(d.state, BodyState::OnBoard);
+            assert!(
+                d.pos.distance(*pre_pos) < 1e-5,
+                "disc {id} not restored to pre-shot pos: got {:?}, expected {:?}",
+                d.pos,
+                pre_pos
+            );
+        }
+
+        // Advance past 0.8 s pause -> disqualified banner appears before switching to North!
+        m.step_frame(0.85);
+        assert_eq!(
+            m.active_seat,
+            Seat::South,
+            "turn must not switch while banner is shown"
+        );
+        let (btxt, _, _) = m.active_banner().expect("expected teikkaus result banner");
+        assert!(
+            btxt.contains("disqualified (touched pieces)"),
+            "unexpected teikkaus banner: {btxt}"
+        );
+        assert_eq!(m.pocket_highlights, [0.0; 4], "teikkaus must never pulse pocket score rings");
+
+        // Dismiss banner -> advances to North's teikkaus shot; North banks cleanly -> summary banner.
+        assert!(m.dismiss_banner());
+        assert_eq!(m.active_seat, Seat::North);
+        assert_eq!(m.phase, MatchPhase::Teikkaus);
+        m.place_molo_norm(0.75);
+        m.execute_shot_world(vec2(0.0, -2.40)).unwrap();
+        while m.post_shot.is_none() {
+            m.step_frame(1.0 / 60.0);
+        }
+        m.step_frame(0.85);
+        let (summary_banner, _, _) = m
+            .active_banner()
+            .expect("expected final teikkaus summary banner");
+        assert!(
+            summary_banner.contains("You: disqualified (touched pieces)")
+                && summary_banner.contains("North:")
+                && summary_banner.contains("cm - North starts"),
+            "unexpected final teikkaus summary banner: {summary_banner}"
+        );
+        m.step_frame(2.05);
+        assert_eq!(m.phase, MatchPhase::Aim);
+        assert_eq!(m.active_seat, Seat::North);
+        assert_eq!(m.remaining_by_color(PieceColor::Red), 8);
+        assert_eq!(m.pocketed_total_by_side, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn post_shot_waits_0_8s_then_shows_2s_banner_before_turn_switch_and_supports_tap_dismiss() {
+        let mut cfg = MatchConfig::default(); // South human vs North AI
+        cfg.seat_human = [true, false, false, false];
+        let mut m = MatchState::new(cfg);
+        m.skip_teikkaus();
+        assert_eq!(m.active_seat, Seat::South);
+
+        // 1. Miss shot -> 0.8 s pause (no banner, still South) -> 2.0 s banner (still South) -> North's turn.
+        m.place_molo_norm(-0.85);
+        m.execute_shot_world(vec2(0.0, 0.75)).unwrap();
+        while m.post_shot.is_none() {
+            m.step_frame(1.0 / 60.0);
+            assert!(m.active_banner().is_none());
+            assert_eq!(m.active_seat, Seat::South);
+        }
+
+        // At +0.5 s after stop: still in 0.8 s pause, no banner yet, turn not switched.
+        m.step_frame(0.50);
+        assert!(m.active_banner().is_none());
+        assert_eq!(m.active_seat, Seat::South);
+        assert_eq!(m.phase, MatchPhase::Moving);
+
+        // At +0.35 s (0.85 s after stop): result banner appears, turn STILL has not switched!
+        m.step_frame(0.35);
+        let (banner, _, rem) = m.active_banner().expect("banner should appear after 0.8 s");
+        assert_eq!(banner, "Nothing pocketed - North's turn");
+        assert!(rem > 1.8 && rem <= 2.0);
+        assert_eq!(m.active_seat, Seat::South);
+
+        // At +1.5 s into banner (1.55 s elapsed of 2.0 s): still showing banner, still South!
+        m.step_frame(1.50);
+        assert!(m.active_banner().is_some());
+        assert_eq!(m.active_seat, Seat::South);
+
+        // At +0.55 s (2.10 s into banner): banner finishes and turn now switches to North!
+        m.step_frame(0.55);
+        assert!(m.active_banner().is_none());
+        assert_eq!(m.active_seat, Seat::North);
+        assert_eq!(m.phase, MatchPhase::Aim);
+
+        // 2. Foul with returned piece + tap-to-dismiss banner early + highlight timers.
+        m.active_seat = Seat::South;
+        m.world.discs[0].state = BodyState::Pocketed { pocket_idx: 2 };
+        assert_eq!(m.remaining_for_side(0), 7);
+        m.place_molo_norm(1.0);
+        let to_ne = (POCKETS[2] - m.world.molo.pos).normalize();
+        m.execute_shot_world(to_ne * 2.3).unwrap();
+        while m.post_shot.is_none() {
+            m.step_frame(1.0 / 60.0);
+        }
+        m.step_frame(0.82);
+        let (foul_banner, _, _) = m.active_banner().expect("expected foul banner");
+        assert_eq!(foul_banner, "Foul: molo pocketed - 1 piece returned");
+        assert_eq!(m.active_seat, Seat::South);
+        assert!(
+            m.returned_disc_glow(m.world.discs[0].id) > 1.4,
+            "returned piece must glow for ~1.5 s"
+        );
+
+        // Tap to dismiss immediately commits the turn switch without waiting the remaining ~2 s!
+        assert!(m.dismiss_banner());
+        assert!(m.active_banner().is_none());
+        assert_eq!(m.active_seat, Seat::North);
+        assert_eq!(m.phase, MatchPhase::Aim);
+    }
 }

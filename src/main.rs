@@ -1,4 +1,4 @@
-//! Korona (v0.1.2 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.5 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
@@ -23,12 +23,22 @@ use physics::{PhysicsPreset, BASELINE_HALF_SPAN, BASELINE_OFFSET, MOLO_HEIGHT};
 use platform::{push_json_str, DebugCmd};
 use render::{cue_stick_world_endpoints, AimVisual, BoardCamera, BoardRenderer};
 use rules::{
-    clamp_aim_from_pull_local, power_from_pullback_px, power_from_span, FULL_PULL_SCREEN_FRAC, AiDifficulty, GameMode, MatchConfig,
-    MatchPhase, MatchState, PieceColor, Rng, MAX_AIM_ANGLE_DEG, MIN_SHOT_POWER,
+    clamp_aim_from_pull_local, power_from_span, AiDifficulty, GameMode, MatchConfig, MatchPhase,
+    MatchState, PieceColor, Rng, AI_AIM_DURATION_S, FULL_PULL_SCREEN_FRAC, MAX_AIM_ANGLE_DEG,
+    MIN_SHOT_POWER,
 };
-use ui::{Overlay, UiAction, UiContext, UiSystem};
+#[cfg(test)]
+#[allow(unused_imports)]
+use rules::power_from_pullback_px;
+use ui::{CoachStep, Overlay, UiAction, UiContext, UiSystem};
 
 const PREFS_KEY: &str = "korona-prefs-v1";
+const TIPS_DONE_KEY: &str = "korona-tips-done";
+
+const HINT_TEIKKAUS_STEP1: &str = "Opening shot decides who starts: bank the molo off the far rail so it stops as close as possible to your own line, without touching pieces. Drag the molo along your line.";
+const HINT_REAL_STEP1: &str = "Drag the molo along your line. Pieces start tight against the rail, so the opening break needs a firm shot.";
+const HINT_STEP2: &str = "Grab the stick behind the molo";
+const HINT_STEP3: &str = "Pull back to set power, release to shoot";
 /// Screen hit radius for grabbing and sliding the molo (`>= 22 px` per spec, `< 44 px` stick zone).
 const MOLO_HIT_RADIUS_PX: f32 = 28.0;
 /// Screen hit tolerance around the rendered cue stick shaft segment.
@@ -169,6 +179,11 @@ struct App {
     shift_turn_repeat_t: f32,
     strike_flash_t: f32,
     pending_ai: Option<PendingAi>,
+    tips_done: bool,
+    human_teikkaus_done: bool,
+    coach_step: CoachStep,
+    molo_placed_this_turn: bool,
+    observed_turn_sig: (MatchPhase, rules::Seat, u32, u32),
     last_published_state: String,
     debug_enabled: bool,
 }
@@ -178,6 +193,7 @@ impl App {
         simulate_mouse_with_touch(false);
         let input_sub = register_input_subscriber();
         let (draft_config, muted) = load_prefs();
+        let tips_done = load_tips_done();
         let state = MatchState::new(draft_config.clone());
         let seed_init = ((get_time() * 1_000_000.0) as u64) ^ 0xA5A5_5A5A_F0F0_0F0F;
         let debug_enabled = platform::query_int("debug") == Some(1);
@@ -205,6 +221,11 @@ impl App {
             shift_turn_repeat_t: 0.0,
             strike_flash_t: 0.0,
             pending_ai: None,
+            tips_done,
+            human_teikkaus_done: false,
+            coach_step: CoachStep::DragMolo,
+            molo_placed_this_turn: false,
+            observed_turn_sig: (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX),
             last_published_state: String::new(),
             debug_enabled,
         }
@@ -216,6 +237,108 @@ impl App {
         self.keyboard_aim_clamped = false;
         self.collector.active_touch_id = None;
         self.collector.mouse_is_down = false;
+        if self.coach_step == CoachStep::PullPower {
+            self.coach_step = CoachStep::GrabStick;
+        }
+    }
+
+    fn mark_tips_done(&mut self) {
+        if !self.tips_done {
+            self.tips_done = true;
+            platform::store_set(TIPS_DONE_KEY, "1");
+        }
+    }
+
+    fn reset_tips(&mut self) {
+        self.tips_done = false;
+        self.human_teikkaus_done = false;
+        self.coach_step = CoachStep::DragMolo;
+        self.molo_placed_this_turn = false;
+        platform::store_remove(TIPS_DONE_KEY);
+    }
+
+    fn on_human_molo_moved(&mut self) {
+        self.molo_placed_this_turn = true;
+        if self.coach_step == CoachStep::DragMolo {
+            self.coach_step = CoachStep::GrabStick;
+        }
+    }
+
+    fn on_human_stick_grabbed(&mut self) {
+        self.molo_placed_this_turn = true;
+        self.coach_step = CoachStep::PullPower;
+    }
+
+    fn sync_turn_coach_state(&mut self) {
+        if !self.can_human_shoot() {
+            return;
+        }
+        let sig = (
+            self.state.phase,
+            self.state.active_seat,
+            self.state.total_turns,
+            self.state.shot_count,
+        );
+        if sig != self.observed_turn_sig {
+            self.observed_turn_sig = sig;
+            self.molo_placed_this_turn = false;
+            self.coach_step = CoachStep::DragMolo;
+        }
+    }
+
+    fn active_coach_hint(&self) -> Option<(CoachStep, &'static str)> {
+        if self.overlay != Overlay::None || self.tips_done || !self.can_human_shoot() {
+            return None;
+        }
+        if self.state.phase == MatchPhase::Teikkaus && self.human_teikkaus_done {
+            return None;
+        }
+        let text = match self.coach_step {
+            CoachStep::DragMolo => {
+                if self.state.phase == MatchPhase::Teikkaus {
+                    HINT_TEIKKAUS_STEP1
+                } else {
+                    HINT_REAL_STEP1
+                }
+            }
+            CoachStep::GrabStick => HINT_STEP2,
+            CoachStep::PullPower => HINT_STEP3,
+        };
+        Some((self.coach_step, text))
+    }
+
+    fn status_strip_info(
+        &self,
+        human_aiming: bool,
+        aim_clamped: bool,
+        over_cancel: bool,
+    ) -> (&'static str, bool) {
+        if self.state.has_active_banner() {
+            ("Tap banner to continue", false)
+        } else if self.state.phase == MatchPhase::Moving || self.state.is_post_shot_busy() {
+            ("Pieces moving…", false)
+        } else if (self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus)
+            && !self.state.is_active_human()
+        {
+            ("AI is aiming…", false)
+        } else if human_aiming {
+            if over_cancel {
+                ("Release to cancel shot", true)
+            } else if aim_clamped {
+                ("Forward shots only", true)
+            } else {
+                ("Your turn: pull the stick back", false)
+            }
+        } else if self.can_human_shoot() {
+            let dragging_molo = matches!(self.gesture, Gesture::DragMolo { .. });
+            if self.molo_placed_this_turn && !dragging_molo {
+                ("Your turn: pull the stick back", false)
+            } else {
+                ("Your turn: place the molo", false)
+            }
+        } else {
+            ("Match finished", false)
+        }
     }
 
     fn camera_should_rotate(&self) -> bool {
@@ -276,6 +399,9 @@ impl App {
                 self.match_started = true;
                 self.overlay = Overlay::None;
                 self.pending_ai = None;
+                self.human_teikkaus_done = false;
+                self.observed_turn_sig =
+                    (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX);
                 self.cancel_aim();
                 self.cam.snap_to_seat(self.state.camera_target_seat());
             }
@@ -284,6 +410,9 @@ impl App {
                 self.match_started = true;
                 self.overlay = Overlay::None;
                 self.pending_ai = None;
+                self.human_teikkaus_done = false;
+                self.observed_turn_sig =
+                    (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX);
                 self.cancel_aim();
                 self.cam.snap_to_seat(self.state.camera_target_seat());
             }
@@ -336,6 +465,12 @@ impl App {
             UiAction::CancelAim => {
                 self.cancel_aim();
             }
+            UiAction::ResetTips => {
+                self.reset_tips();
+            }
+            UiAction::DismissBanner => {
+                self.state.dismiss_banner();
+            }
         }
     }
 
@@ -357,12 +492,22 @@ impl App {
                     self.cam.snap_to_seat(self.state.camera_target_seat());
                 }
                 DebugCmd::MoveMolo { norm_x } => {
+                    if self.state.has_active_banner() {
+                        self.state.dismiss_banner();
+                    }
                     self.pending_ai = None;
+                    let prev = self.state.molo_norm_x;
                     self.state.place_molo_norm(norm_x);
+                    if self.can_human_shoot() && (self.state.molo_norm_x - prev).abs() > 0.004 {
+                        self.on_human_molo_moved();
+                    }
                 }
                 DebugCmd::Shoot { angle_deg, power01 } => {
                     if self.overlay == Overlay::Rules {
                         self.overlay = Overlay::None;
+                    }
+                    if self.state.has_active_banner() {
+                        self.state.dismiss_banner();
                     }
                     self.pending_ai = None;
                     self.fire_shot(angle_deg, power01);
@@ -373,16 +518,22 @@ impl App {
                 DebugCmd::OpenSetup => {
                     self.apply_action(UiAction::OpenSetup, reduced_motion);
                 }
+                DebugCmd::ResetTips => {
+                    self.reset_tips();
+                }
             }
         }
     }
 
     fn can_human_shoot(&self) -> bool {
         (self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus)
+            && !self.state.is_post_shot_busy()
             && self.state.is_active_human()
     }
 
     fn fire_shot(&mut self, angle_deg: f32, power01: f32) {
+        let was_phase = self.state.phase;
+        let was_human = self.state.is_active_human();
         let p = power01.clamp(MIN_SHOT_POWER, 1.0);
         if self.state.execute_shot_polar(angle_deg, p).is_ok() {
             self.audio.play_cue_strike(p);
@@ -390,6 +541,13 @@ impl App {
             self.keyboard_aim_visible = false;
             self.keyboard_aim_clamped = false;
             self.gesture = Gesture::Idle;
+            if was_human {
+                if was_phase == MatchPhase::Aim {
+                    self.mark_tips_done();
+                } else if was_phase == MatchPhase::Teikkaus {
+                    self.human_teikkaus_done = true;
+                }
+            }
         }
     }
 
@@ -451,6 +609,15 @@ impl App {
                     return;
                 }
 
+                if self.state.has_active_banner() {
+                    if platform::focused().is_none()
+                        && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space))
+                    {
+                        self.state.dismiss_banner();
+                    }
+                    return;
+                }
+
                 if !self.can_human_shoot() {
                     return;
                 }
@@ -468,8 +635,12 @@ impl App {
                     slide += 1.0;
                 }
                 if slide != 0.0 {
+                    let prev = self.state.molo_norm_x;
                     let next_norm = self.state.molo_norm_x + slide * 1.15 * fine * dt;
                     self.state.place_molo_norm(next_norm);
+                    if (self.state.molo_norm_x - prev).abs() > 0.002 {
+                        self.on_human_molo_moved();
+                    }
                 }
 
                 // Aim angle: Q / E or [ / ] (Shift = fine 0.25 deg steps)
@@ -507,6 +678,7 @@ impl App {
                     self.state.aim_angle_deg =
                         next_deg.clamp(-MAX_AIM_ANGLE_DEG, MAX_AIM_ANGLE_DEG);
                     self.keyboard_aim_visible = true;
+                    self.on_human_stick_grabbed();
                 } else {
                     self.shift_turn_repeat_t = 0.0;
                 }
@@ -523,6 +695,7 @@ impl App {
                     self.state.aim_power = (self.state.aim_power + pow_delta * 0.40 * fine * dt)
                         .clamp(MIN_SHOT_POWER, 1.0);
                     self.keyboard_aim_visible = true;
+                    self.on_human_stick_grabbed();
                 }
 
                 // Strike: Space or Enter (when no DOM a11y button is focused, avoiding double trigger)
@@ -557,6 +730,9 @@ impl App {
             match ev {
                 PointerEv::Cancel => {
                     self.gesture = Gesture::Idle;
+                    if self.coach_step == CoachStep::PullPower {
+                        self.coach_step = CoachStep::GrabStick;
+                    }
                 }
                 PointerEv::SecondaryDown(p_screen) => {
                     if self.ui.hit_test(p_screen) == Some(UiAction::CancelAim)
@@ -583,6 +759,12 @@ impl App {
         // 1. Check UI hit zones first.
         if let Some(action) = self.ui.hit_test(p_screen) {
             self.apply_action(action, reduced_motion);
+            self.gesture = Gesture::ConsumedUi;
+            return;
+        }
+
+        // 1b. Tap anywhere on the board to dismiss an active post-shot result banner.
+        if self.overlay == Overlay::None && self.state.dismiss_banner() {
             self.gesture = Gesture::ConsumedUi;
             return;
         }
@@ -644,6 +826,7 @@ impl App {
                 self.keyboard_aim_visible = false;
                 self.keyboard_aim_clamped = false;
                 self.aim_grab = p_screen;
+                self.on_human_stick_grabbed();
                 let (power, clamped, over_cancel) = self.compute_stick_pull(p_screen);
                 self.gesture = Gesture::AimStick {
                     power,
@@ -700,9 +883,13 @@ impl App {
             Gesture::DragMolo { grab_offset_x } => {
                 let offset = *grab_offset_x;
                 if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
+                    let prev = self.state.molo_norm_x;
                     let b_local = self.state.active_seat.world_to_local(b_world);
                     let target_x = b_local.x + offset;
                     self.state.place_molo_norm(target_x / BASELINE_HALF_SPAN);
+                    if (self.state.molo_norm_x - prev).abs() > 0.004 {
+                        self.on_human_molo_moved();
+                    }
                 }
             }
             Gesture::AimStick { .. } => {
@@ -722,20 +909,29 @@ impl App {
             power, over_cancel, ..
         } = finished
         {
-            if !over_cancel
+            let was_phase = self.state.phase;
+            let fired = !over_cancel
                 && self.can_human_shoot()
-                && self.state.release_aimed_shot(self.state.aim_angle_deg, power)
-            {
+                && self.state.release_aimed_shot(self.state.aim_angle_deg, power);
+            if fired {
                 self.audio.play_cue_strike(power);
                 self.strike_flash_t = 0.11;
+                if was_phase == MatchPhase::Aim {
+                    self.mark_tips_done();
+                } else if was_phase == MatchPhase::Teikkaus {
+                    self.human_teikkaus_done = true;
+                }
+            } else if self.coach_step == CoachStep::PullPower {
+                self.coach_step = CoachStep::GrabStick;
             }
             self.keyboard_aim_visible = false;
             self.keyboard_aim_clamped = false;
         }
     }
 
-    fn update_ai(&mut self, dt: f32, reduced_motion: bool) {
-        if self.overlay != Overlay::None {
+    fn update_ai(&mut self, dt: f32) {
+        if self.overlay != Overlay::None || self.state.is_post_shot_busy() {
+            self.pending_ai = None;
             return;
         }
         let is_ai_turn = (self.state.phase == MatchPhase::Aim
@@ -749,7 +945,7 @@ impl App {
 
         if self.pending_ai.is_none() {
             let plan = ai::choose_shot(&self.state, &mut self.rng);
-            let total = if reduced_motion { 0.10 } else { 0.46 };
+            let total = AI_AIM_DURATION_S;
             self.pending_ai = Some(PendingAi {
                 plan,
                 timer: total,
@@ -761,10 +957,13 @@ impl App {
         if let Some(mut ai_state) = self.pending_ai.take() {
             ai_state.timer -= dt;
             let progress = (1.0 - (ai_state.timer / ai_state.total.max(0.01))).clamp(0.0, 1.0);
-            let nx = ai_state.start_norm_x + (ai_state.plan.norm_x - ai_state.start_norm_x) * progress;
+            let slide_t = (progress / 0.25).clamp(0.0, 1.0);
+            let pull_t = (0.20 + 0.80 * progress).clamp(0.20, 1.0);
+            let nx =
+                ai_state.start_norm_x + (ai_state.plan.norm_x - ai_state.start_norm_x) * slide_t;
             self.state.place_molo_norm(nx);
             self.state.aim_angle_deg = ai_state.plan.angle_deg;
-            self.state.aim_power = ai_state.plan.power01 * progress;
+            self.state.aim_power = (ai_state.plan.power01 * pull_t).max(MIN_SHOT_POWER);
 
             if ai_state.timer <= 0.0 {
                 self.state.place_molo_norm(ai_state.plan.norm_x);
@@ -775,7 +974,7 @@ impl App {
         }
     }
 
-    fn publish_debug_state(&mut self, dark_mode: bool) {
+    fn publish_debug_state(&mut self, dark_mode: bool, status_strip_text: &str) {
         let screen = match self.overlay {
             Overlay::Setup => "setup",
             Overlay::Rules => "rules",
@@ -856,8 +1055,20 @@ impl App {
         } else {
             s.push_str(",\"winnerSide\":null");
         }
+        s.push_str(",\"hint\":");
+        if let Some((_, h)) = self.active_coach_hint() {
+            push_json_str(&mut s, h);
+        } else {
+            s.push_str("null");
+        }
+        s.push_str(",\"banner\":");
+        if let Some((b, _, _)) = self.state.active_banner() {
+            push_json_str(&mut s, b);
+        } else {
+            s.push_str("null");
+        }
         s.push_str(",\"status\":");
-        push_json_str(&mut s, &self.state.status_text);
+        push_json_str(&mut s, status_strip_text);
         s.push('}');
 
         if self.debug_enabled || s != self.last_published_state {
@@ -875,6 +1086,15 @@ fn point_to_segment_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     }
     let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
     p.distance(a + ab * t)
+}
+
+fn load_tips_done() -> bool {
+    platform::store_get(TIPS_DONE_KEY)
+        .map(|v| {
+            let t = v.trim();
+            !t.is_empty() && t != "0" && t != "false"
+        })
+        .unwrap_or(false)
 }
 
 fn load_prefs() -> (MatchConfig, bool) {
@@ -952,15 +1172,20 @@ async fn main() {
         app.process_debug_cmds(reduced_motion);
 
         // 2. Handle keyboard, touch/mouse gestures, AI turns, and 240 Hz physics steps.
+        app.sync_turn_coach_state();
         app.handle_keyboard(dt, reduced_motion);
         app.handle_pointer(reduced_motion);
-        app.update_ai(dt, reduced_motion);
+        app.update_ai(dt);
 
         let step_audio = app.state.step_frame(dt);
+        if app.state.is_in_teikkaus() {
+            app.state.world.report.recent_drops.retain(|ev| ev.is_molo);
+        }
         app.renderer
             .ingest_drops(&mut app.state.world.report.recent_drops, reduced_motion);
         app.renderer.tick(dt);
         app.audio.tick(dt, step_audio);
+        app.sync_turn_coach_state();
 
         if app.strike_flash_t > 0.0 {
             app.strike_flash_t = (app.strike_flash_t - dt).max(0.0);
@@ -981,6 +1206,7 @@ async fn main() {
         };
 
         let in_play_aim = app.overlay == Overlay::None
+            && !app.state.is_post_shot_busy()
             && (app.state.phase == MatchPhase::Aim || app.state.phase == MatchPhase::Teikkaus);
         let human_aiming =
             in_play_aim && app.can_human_shoot() && (pointer_aiming || app.keyboard_aim_visible);
@@ -1003,6 +1229,7 @@ async fn main() {
             power01: eff_power,
             show_slide_arrows,
             strike_flash_t: app.strike_flash_t,
+            reduced_motion,
             state: &app.state,
         };
         app.renderer.draw(&app.cam, dark_mode, aim_vis);
@@ -1022,24 +1249,46 @@ async fn main() {
         } else {
             None
         };
+        let stick_screen = if show_stick && app.state.world.molo.visible {
+            let (tip3, butt3) = cue_stick_world_endpoints(
+                &app.state,
+                app.state.aim_angle_deg,
+                eff_power,
+                show_aim,
+                app.strike_flash_t,
+            );
+            let tip_s = app.cam.world3_to_screen(tip3);
+            let butt_s = app.cam.world3_to_screen(butt3);
+            Some(tip_s.lerp(butt_s, 0.42))
+        } else {
+            None
+        };
+        let coach_hint = app.active_coach_hint();
+        let (status_strip_text, status_strip_warn) =
+            app.status_strip_info(human_aiming, aim_clamped, over_cancel);
+
         let ui_ctx = UiContext {
             state: &app.state,
             draft_config: &app.draft_config,
             overlay: app.overlay,
             muted: app.audio.muted,
             dark_mode,
+            tips_done: app.tips_done,
             aiming: human_aiming,
-            aim_clamped,
             aim_power: eff_power,
             show_power_bar: show_aim,
             over_cancel,
             molo_screen,
+            stick_screen,
+            coach_hint,
+            status_strip_text,
+            status_strip_warn,
             hover_pos,
             focused_action: platform::focused(),
         };
         app.ui.draw(&ui_ctx);
         app.ui.sync_a11y(&ui_ctx);
-        app.publish_debug_state(dark_mode);
+        app.publish_debug_state(dark_mode, status_strip_text);
 
         // Signal `korona_ready()` right as the first full 3D + UI frame renders, then decode WebAudio buffers.
         if !signaled_ready {
