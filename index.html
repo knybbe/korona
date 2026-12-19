@@ -122,7 +122,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         <div id="err" role="alert"></div>
       </div>
     </div>
-    <div class="badge">v0.1.4 · 3036151</div>
+    <div class="badge">v0.1.5 · a0e53df</div>
   </div>
   <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </main>
@@ -244,6 +244,12 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
       openSetup: function(){
         if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
           wasm_exports.korona_debug_cmd(6, 0, 0);
+        }
+      },
+      resetTips: function(){
+        try { localStorage.removeItem("korona-tips-done"); } catch (e) {}
+        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
+          wasm_exports.korona_debug_cmd(7, 0, 0);
         }
       }
     };
