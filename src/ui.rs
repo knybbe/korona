@@ -524,45 +524,15 @@ impl UiSystem {
         let (status_msg, status_col) = self.strip_message(ctx, pal);
         let power = ctx.aim_power.clamp(0.0, 1.0);
         let show_power = ctx.show_power_bar && (ctx.aiming || power > 0.01);
-        let pct_text = format!("{}%", (power * 100.0).round() as i32);
-
-        // Floating numeric % + mini power bar next to the molo while human is aiming.
-        if ctx.aiming {
-            if let Some(ms) = ctx.molo_screen {
-                let bw = 54.0;
-                let bh = 24.0;
-                let bx = if ms.x > sw * 0.52 {
-                    (ms.x - 32.0 - bw).max(8.0)
-                } else {
-                    (ms.x + 32.0).min(sw - bw - 8.0)
-                };
-                let by = (ms.y - bh * 0.5).clamp(56.0, sh - 80.0);
-                let badge_r = Rect::new(bx, by, bw, bh);
-                self.power_readout_anchor = Some(vec2(bx + bw * 0.5, by));
-                draw_rounded_box(badge_r, 8.0, pal.hud_bg, Some(pal.card_border));
-                let pct_col = if power < MIN_SHOT_POWER || ctx.over_cancel {
-                    pal.amber
-                } else {
-                    pal.primary
-                };
-                self.draw_centered_text(
-                    &pct_text,
-                    Rect::new(bx, by - 2.0, bw, bh - 4.0),
-                    11.5,
-                    pct_col,
-                );
-                draw_power_bar(Rect::new(bx + 6.0, by + bh - 5.5, bw - 12.0, 3.0), power, pal);
-            }
-        }
 
         if compact_landscape {
             // Side-tuck status + power in bottom-left corner so the square 3D board fills full height.
             let card_w = ((sw - 420.0) * 0.5).clamp(176.0, 228.0);
             let card_h = 64.0;
-            let card = Rect::new(6.0, sh - card_h - 6.0, card_w, card_h);
+            let card = Rect::new(6.0, 56.0, card_w, card_h);
             draw_rounded_box(card, 12.0, pal.hud_bg, Some(pal.card_border));
 
-            let pow_w = if ctx.aiming { 38.0 } else { 0.0 };
+            let pow_w = 0.0;
             let text_w = card.w - 16.0 - pow_w;
             let lines = self.wrap_lines(status_msg, 11.5, text_w);
             if lines.len() <= 2 {
@@ -586,7 +556,6 @@ impl UiSystem {
                 if self.power_readout_anchor.is_none() {
                     self.power_readout_anchor = Some(vec2(card.x + card.w - 24.0, card.y));
                 }
-                self.draw_right_text(&pct_text, card.x + card.w - 8.0, card.y + 20.0, 12.0, pal.primary);
             }
             if show_power {
                 draw_power_bar(
@@ -598,7 +567,7 @@ impl UiSystem {
 
             if ctx.aiming {
                 let cancel_w = 92.0;
-                let r_cancel = Rect::new(sw - cancel_w - 6.0, sh - 50.0, cancel_w, 44.0);
+                let r_cancel = Rect::new(6.0, 56.0 + 64.0 + 6.0, cancel_w, 44.0);
                 self.cancel_btn_rect = Some(r_cancel);
                 self.draw_pill_button(
                     r_cancel,
@@ -614,7 +583,7 @@ impl UiSystem {
                 );
             } else if state.is_in_teikkaus() && !state.is_molo_uusinta {
                 let skip_w = 128.0;
-                let r_skip = Rect::new(sw - skip_w - 6.0, sh - 50.0, skip_w, 44.0);
+                let r_skip = Rect::new(6.0, 56.0 + 64.0 + 6.0, skip_w, 44.0);
                 self.draw_pill_button(
                     r_skip,
                     "Skip Teikkaus",
@@ -632,7 +601,8 @@ impl UiSystem {
             // Compact single bottom strip (`44 px` tall).
             let max_bar_w = (sw - 12.0).min(620.0);
             let bar_x = (sw - max_bar_w) * 0.5;
-            let bar_y = sh - 50.0;
+            // v0.1.6: status strip sits directly below the top HUD.
+            let bar_y = 56.0;
             let has_cancel = ctx.aiming;
             let has_skip = !has_cancel && state.is_in_teikkaus() && !state.is_molo_uusinta;
             let right_btn_w = if has_cancel {
@@ -651,7 +621,7 @@ impl UiSystem {
             let pill = Rect::new(bar_x, bar_y, pill_w, 44.0);
             draw_rounded_box(pill, 12.0, pal.hud_bg, Some(pal.card_border));
 
-            let pow_badge_w = if ctx.aiming { 44.0 } else { 0.0 };
+            let pow_badge_w = 0.0;
             let text_max_w = (pill.w - 20.0 - pow_badge_w).max(96.0);
             let wrapped = self.wrap_lines(status_msg, 12.5, text_max_w);
             if wrapped.len() <= 1 {
@@ -687,13 +657,6 @@ impl UiSystem {
                 if self.power_readout_anchor.is_none() {
                     self.power_readout_anchor = Some(vec2(pill.x + pill.w - 22.0, pill.y));
                 }
-                self.draw_right_text(
-                    &pct_text,
-                    pill.x + pill.w - 10.0,
-                    pill.y + 24.0,
-                    12.5,
-                    pal.primary,
-                );
             }
 
             if show_power {
@@ -776,8 +739,12 @@ impl UiSystem {
         let lines = self.wrap_lines(text, 13.5, text_w);
         let line_count = lines.len().max(1);
         let card_h = (line_count as f32 * 18.0 + 30.0).max(52.0);
-        let cx = (sw - card_w) * 0.5;
-        let cy = if compact_landscape { 54.0 } else { 58.0 };
+        let mut cx = (sw - card_w) * 0.5;
+        if compact_landscape {
+            cx = cx.max(240.0).min(sw - card_w - 8.0);
+        }
+        // Below the status strip (portrait/tablet/desktop) or beside the side card (landscape).
+        let cy = if compact_landscape { 54.0 } else { 108.0 };
         let card = Rect::new(cx, cy, card_w, card_h);
 
         draw_rounded_box(card, 13.0, pal.card_bg, None);
@@ -839,7 +806,7 @@ impl UiSystem {
         let target_opt = match step {
             CoachStep::DragMolo => ctx.molo_screen,
             CoachStep::GrabStick => ctx.stick_screen.or(ctx.molo_screen),
-            CoachStep::PullPower => self.power_readout_anchor.or(ctx.molo_screen),
+            CoachStep::PullPower => ctx.molo_screen.or(self.power_readout_anchor),
         };
         let Some(raw_target) = target_opt else {
             return;

@@ -109,7 +109,7 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.5")) {
+        if (!badgeText || !badgeText.includes("v0.1.6")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
@@ -151,8 +151,9 @@ async function clickA11y(page, labelRegex) {
           await page.evaluate(() => window.__korona_debug.setSeed(42));
           await page.waitForTimeout(80);
           const beforeDrag = await getState(page);
-          const mx0 = Math.round(vp.width * 0.5);
-          const my0 = Math.round(vp.height * 0.596);
+          const msPos = (beforeDrag.moloScreen || [vp.width * 0.5, vp.height * 0.596]);
+          const mx0 = Math.round(msPos[0]);
+          const my0 = Math.round(msPos[1]);
           const mx1 = mx0 + 48;
 
           // 1. Drag molo sideways along baseline -> moloNormX changes

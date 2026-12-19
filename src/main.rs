@@ -1036,6 +1036,8 @@ impl App {
             mpos.x,
             mpos.y
         ));
+        let ms = self.cam.board_to_screen(self.state.world.molo.pos, MOLO_HEIGHT * 0.5);
+        s.push_str(&format!(",\"moloScreen\":[{:.1},{:.1}]", ms.x, ms.y));
         s.push_str(&format!(
             ",\"aiming\":{},\"aimPower\":{:.4},\"aimAngleDeg\":{:.2}",
             human_aiming, debug_power, self.state.aim_angle_deg
