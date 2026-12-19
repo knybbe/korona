@@ -2219,7 +2219,7 @@ mod tests {
 
         // South knocks North's disc #1 gently across y = 0.315 into North's pimeä.
         m.place_molo_norm(0.0);
-        m.execute_shot_world(vec2(0.0, 1.35)).unwrap();
+        m.execute_shot_world(vec2(0.0, 1.19)).unwrap();
         m.settle_immediately();
 
         assert_eq!(m.mummos.len(), 1, "expected mummo to be created");

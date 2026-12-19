@@ -134,12 +134,12 @@ pub struct PhysicsParams {
 impl PhysicsParams {
     /// Tournament-accurate birch plywood & wooden rail parameters.
     pub const REALISTIC: Self = Self {
-        mu_g: 1.35,
+        mu_g: 1.05,
         e_disc: 0.86,
         e_rail: 0.72,
         m_molo: 2.4,
         m_disc: 1.0,
-        v_max: 3.8,
+        v_max: 2.85,
         pocket_margin_factor: 0.35,
         hop_normal_speed: 2.65,
     };
@@ -151,7 +151,7 @@ impl PhysicsParams {
         e_rail: 0.84,
         m_molo: 2.6,
         m_disc: 1.0,
-        v_max: 4.2,
+        v_max: 2.40,
         pocket_margin_factor: 0.10,
         hop_normal_speed: 3.55,
     };
@@ -779,6 +779,35 @@ fn collide_rails(
 mod tests {
     use super::*;
 
+    fn full_power_path(preset: PhysicsPreset, v: f32) -> (f32, bool) {
+        let mut world = PhysicsWorld::new(preset);
+        world.discs.clear();
+        world.molo.visible = true;
+        world.molo.state = BodyState::OnBoard;
+        world.molo.pos = vec2(0.0, -BASELINE_OFFSET);
+        world.molo.vel = vec2(0.0, v);
+        let mut dist = 0.0;
+        for _ in 0..20000 {
+            let p = world.molo.pos;
+            world.step_dt(DT);
+            if world.molo.state != BodyState::OnBoard { return (dist / PLAY_AREA, false); }
+            dist += (world.molo.pos - p).length();
+            if world.molo.vel.length_squared() == 0.0 { break; }
+        }
+        (dist / PLAY_AREA, true)
+    }
+
+    #[test]
+    fn full_power_travels_two_to_two_and_half_boards() {
+        for preset in [PhysicsPreset::Realistic, PhysicsPreset::Forgiving] {
+            let v = preset.params().v_max;
+            let (boards, on_board) = full_power_path(preset, v);
+            println!("FULL {:?} v_max={v} boards={boards:.3}", preset);
+            assert!(on_board, "{preset:?}: straight full-power molo must stay on the board");
+            assert!((2.0..=2.5).contains(&boards), "{preset:?}: {boards:.3} board lengths");
+        }
+    }
+
     #[test]
     fn disc_disc_elastic_collision_conserves_momentum() {
         let mut world = PhysicsWorld::new(PhysicsPreset::Realistic);
@@ -853,7 +882,7 @@ mod tests {
     fn disc_rail_rebound_stays_inside_bounds() {
         let mut world = PhysicsWorld::new(PhysicsPreset::Realistic);
         world.molo.pos = vec2(0.0, 0.25);
-        world.begin_shot(vec2(0.6, 2.1));
+        world.begin_shot(vec2(0.53, 1.85));
 
         for _ in 0..400 {
             world.step_dt(DT);
