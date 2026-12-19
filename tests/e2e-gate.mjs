@@ -124,6 +124,8 @@ async function clickA11y(page, labelRegex) {
         await page.waitForTimeout(350);
 
         const stTeik = await getState(page);
+        if (!stTeik.hint) errors.push("No coach hint on first turn: " + JSON.stringify(stTeik));
+        if ((vp.name === "phone360" || vp.name === "phone412")) await page.screenshot({ path: path.join(OUT_DIR, prefix + "-hint.png") });
         if (vp.name === "phone360" || vp.name === "phone412" || vp.name === "desktop") {
           await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-teikkaus.png`) });
         }
@@ -247,13 +249,21 @@ async function clickA11y(page, labelRegex) {
           }
 
           let sawBanner = null;
+          let sawBanner2 = null;
+          for (let k = 0; k < 40 && !sawBanner2; k++) {
+            await page.waitForTimeout(200);
+            const sb = await getState(page);
+            if (sb.banner) { sawBanner2 = sb.banner; await page.screenshot({ path: path.join(OUT_DIR, prefix + "-banner.png") }); }
+          }
+          if (!sawBanner2) { shotWorked = false; errors.push("No result banner after shot"); }
+          else console.log("BANNER " + prefix + " " + sawBanner2);
           let sawAiTurn = false;
           let sawAiStatus = false;
           for (let step = 0; step < 30; step++) {
             await page.waitForTimeout(220);
             const st = await getState(page);
-            if (st.banner && !sawBanner) {
-              sawBanner = st.banner;
+            if (st.banner && !sawBanner2) {
+              sawBanner2 = st.banner;
               if (vp.name === "phone360" && theme === "light") {
                 await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-banner.png`) });
               }
@@ -267,7 +277,7 @@ async function clickA11y(page, labelRegex) {
             }
             if (sawAiTurn && st.activeSeat === 0 && st.phase === "aim") break;
           }
-          if (!sawBanner) {
+          if (!sawBanner2) {
             errors.push("Did not observe post-shot result banner on " + prefix);
           }
           const stAfter = await getState(page);
