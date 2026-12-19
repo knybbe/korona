@@ -109,7 +109,7 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.3")) {
+        if (!badgeText || !badgeText.includes("v0.1.4")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
@@ -157,6 +157,40 @@ async function clickA11y(page, labelRegex) {
           if (!(Math.abs(afterDrag.moloNormX - beforeDrag.moloNormX) > 0.08)) {
             shotWorked = false;
             errors.push("Touch molo drag did not move moloNormX: " + JSON.stringify({ before: beforeDrag.moloNormX, after: afterDrag.moloNormX }));
+          }
+
+          // 1b. v0.1.4 side-shot check (360 px): pulling toward each of the four sides reaches 100%.
+          if (vp.name === "phone360") {
+            const gx = mx1, gy = my0 + 52;
+            const targets = { left: [3, gy + 6], right: [vp.width - 3, gy + 6], top: [gx - 6, 3], bottom: [gx + 6, vp.height - 3] };
+            const sideRes = {};
+            for (const [side, [tx, ty]] of Object.entries(targets)) {
+              await page.evaluate(({ x0, y0, x1, y1 }) => {
+                const c = document.getElementById("glcanvas");
+                const mk = (x, y) => new Touch({ identifier: 7, target: c, clientX: x, clientY: y, pageX: x, pageY: y });
+                c.dispatchEvent(new TouchEvent("touchstart", { touches: [mk(x0, y0)], changedTouches: [mk(x0, y0)], bubbles: true, cancelable: true }));
+                for (let k = 1; k <= 6; k++) {
+                  const x = x0 + (x1 - x0) * k / 6, y = y0 + (y1 - y0) * k / 6;
+                  c.dispatchEvent(new TouchEvent("touchmove", { touches: [mk(x, y)], changedTouches: [mk(x, y)], bubbles: true, cancelable: true }));
+                }
+              }, { x0: gx, y0: gy, x1: tx, y1: ty });
+              await page.waitForTimeout(120);
+              const st = await getState(page);
+              sideRes[side] = st.aimPower;
+              await page.evaluate(({ x1, y1 }) => {
+                const c = document.getElementById("glcanvas");
+                const mk = (x, y) => new Touch({ identifier: 7, target: c, clientX: x, clientY: y, pageX: x, pageY: y });
+                c.dispatchEvent(new TouchEvent("touchcancel", { touches: [], changedTouches: [mk(x1, y1)], bubbles: true, cancelable: true }));
+              }, { x1: tx, y1: ty });
+              await page.waitForTimeout(120);
+              if (!(st.aiming && st.aimPower >= 0.99)) {
+                shotWorked = false;
+                errors.push("Side pull " + side + " did not reach 100%: " + JSON.stringify(st));
+              }
+            }
+            const stNoShot = await getState(page);
+            if (stNoShot.shotCount !== afterDrag.shotCount) errors.push("touchcancel fired a shot");
+            console.log("SIDE_SHOT " + prefix + " " + JSON.stringify(sideRes));
           }
 
           // 2. Touch >= 44px behind molo, drag to pull back -> aiming === true, aimPower > 0

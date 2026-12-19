@@ -238,3 +238,8 @@ Mirror Saaristo's clean JS↔WASM bridge in `src/platform.rs` and `web/index.htm
 - Cue rendered at real scale (0.98 m) so it extends from the molo back past the rail; draw-back = 10 mm + power x 200 mm. On 360 px the grip may leave the screen; tip, molo and aim line stay visible.
 - Power: full power at 60% of min(screen w,h) pull (was 35%; 216 px vs 126 px on a 360 px phone), power = t^1.4. Keyboard W/S rate 0.40/s (was 0.68/s).
 - Test power_maps_from_pullback: 108 px on 360x780 -> 0.5^1.4; 216 px -> 1.0; 844x390 full at 234 px.
+
+## v0.1.4 Addendum
+- Cue drawn 0.38 m (visual), draw-back 10 mm + power x 100 mm; stick stays above the bottom strip at 360x780 (grip may overhang a side edge slightly at extreme corner angles).
+- Power = drag distance in screen px from the grab point (any direction), full at 25% of min(w,h) (90 px on 360), curve t^1.1. If the screen edge limits room in the drag direction, the span shrinks to the available room (min 24 px) so 100% is always reachable.
+- E2E: at 360 px, pulls toward each of the four sides reach 100%.

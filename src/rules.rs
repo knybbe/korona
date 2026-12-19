@@ -305,9 +305,9 @@ impl PieceColor {
 
 pub const MAX_AIM_ANGLE_DEG: f32 = 80.0;
 pub const MIN_SHOT_POWER: f32 = 0.05;
-pub const FULL_PULL_SCREEN_FRAC: f32 = 0.60;
+pub const FULL_PULL_SCREEN_FRAC: f32 = 0.25;
 /// Power curve exponent: power = t^1.4 for finer low/mid control.
-pub const POWER_CURVE_EXP: f32 = 1.4;
+pub const POWER_CURVE_EXP: f32 = 1.1;
 
 /// Compute forward-clamped aim angle (`[-80°, +80°]`) and whether clamping occurred
 /// from a local-space pull vector (`molo_local - finger_local`, where `+Y` is straight forward).
@@ -324,7 +324,12 @@ pub fn clamp_aim_from_pull_local(pull_local: Vec2, fallback_deg: f32) -> (f32, b
 /// Map screen pull-back distance (`finger -> molo` in logical px) to `0.0..=1.0` over `35%` of `min(w, h)`.
 pub fn power_from_pullback_px(pull_dist_px: f32, screen_w: f32, screen_h: f32) -> f32 {
     let full_span = (screen_w.min(screen_h) * FULL_PULL_SCREEN_FRAC).max(1.0);
-    (pull_dist_px.max(0.0) / full_span).clamp(0.0, 1.0).powf(POWER_CURVE_EXP)
+    power_from_span(pull_dist_px, full_span)
+}
+
+/// Map a drag distance to power over an explicit full-power span (px), curve t^1.1.
+pub fn power_from_span(pull_dist_px: f32, full_span: f32) -> f32 {
+    (pull_dist_px.max(0.0) / full_span.max(1.0)).clamp(0.0, 1.0).powf(POWER_CURVE_EXP)
 }
 
 /// Releases below 5% power abort the shot instead of firing.
@@ -2234,14 +2239,15 @@ mod tests {
 
     #[test]
     fn power_maps_from_pullback() {
-        // 360x780 portrait: full span = 60% of 360 = 216 px (was 126 px); power = t^1.4.
+        // v0.1.4: full span = 25% of short side (90 px on 360x780), power = t^1.1.
         assert_eq!(power_from_pullback_px(0.0, 360.0, 780.0), 0.0);
-        assert!((power_from_pullback_px(108.0, 360.0, 780.0) - 0.5f32.powf(1.4)).abs() < 1e-4);
-        assert!((power_from_pullback_px(216.0, 360.0, 780.0) - 1.0).abs() < 1e-4);
-        assert!(power_from_pullback_px(126.0, 360.0, 780.0) < 0.55);
-        assert_eq!(power_from_pullback_px(400.0, 360.0, 780.0), 1.0);
-        // 844x390 landscape: full span = 60% of 390 = 234 px.
-        assert!((power_from_pullback_px(234.0, 844.0, 390.0) - 1.0).abs() < 1e-4);
+        assert!((power_from_pullback_px(45.0, 360.0, 780.0) - 0.5f32.powf(1.1)).abs() < 1e-4);
+        assert!((power_from_pullback_px(90.0, 360.0, 780.0) - 1.0).abs() < 1e-4);
+        assert_eq!(power_from_pullback_px(300.0, 360.0, 780.0), 1.0);
+        assert!((power_from_pullback_px(97.5, 844.0, 390.0) - 1.0).abs() < 1e-4);
+        // Edge-limited span still reaches full power.
+        assert!((power_from_span(40.0, 40.0) - 1.0).abs() < 1e-6);
     }
+
 
 }

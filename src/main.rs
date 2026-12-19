@@ -23,7 +23,7 @@ use physics::{PhysicsPreset, BASELINE_HALF_SPAN, BASELINE_OFFSET, MOLO_HEIGHT};
 use platform::{push_json_str, DebugCmd};
 use render::{cue_stick_world_endpoints, AimVisual, BoardCamera, BoardRenderer};
 use rules::{
-    clamp_aim_from_pull_local, power_from_pullback_px, AiDifficulty, GameMode, MatchConfig,
+    clamp_aim_from_pull_local, power_from_pullback_px, power_from_span, FULL_PULL_SCREEN_FRAC, AiDifficulty, GameMode, MatchConfig,
     MatchPhase, MatchState, PieceColor, Rng, MAX_AIM_ANGLE_DEG, MIN_SHOT_POWER,
 };
 use ui::{Overlay, UiAction, UiContext, UiSystem};
@@ -164,6 +164,8 @@ struct App {
     collector: InputCollector,
     keyboard_aim_visible: bool,
     keyboard_aim_clamped: bool,
+    /// Screen point where the stick was grabbed; power is measured from here (v0.1.4).
+    aim_grab: Vec2,
     shift_turn_repeat_t: f32,
     strike_flash_t: f32,
     pending_ai: Option<PendingAi>,
@@ -199,6 +201,7 @@ impl App {
             collector: InputCollector::default(),
             keyboard_aim_visible: false,
             keyboard_aim_clamped: false,
+            aim_grab: Vec2::ZERO,
             shift_turn_repeat_t: 0.0,
             strike_flash_t: 0.0,
             pending_ai: None,
@@ -640,6 +643,7 @@ impl App {
             if on_stick || behind_molo {
                 self.keyboard_aim_visible = false;
                 self.keyboard_aim_clamped = false;
+                self.aim_grab = p_screen;
                 let (power, clamped, over_cancel) = self.compute_stick_pull(p_screen);
                 self.gesture = Gesture::AimStick {
                     power,
@@ -652,11 +656,23 @@ impl App {
 
     fn compute_stick_pull(&mut self, p_screen: Vec2) -> (f32, bool, bool) {
         let over_cancel = self.ui.is_over_cancel(p_screen);
-        let molo_screen = self
-            .cam
-            .board_to_screen(self.state.world.molo.pos, MOLO_HEIGHT * 0.5);
-        let dist_px = p_screen.distance(molo_screen);
-        let power = power_from_pullback_px(dist_px, screen_width(), screen_height());
+        // Power = drag distance from the grab point (any direction), unclamped by board/viewport.
+        // If the screen edge limits the room in this drag direction, the full-power span shrinks
+        // to the room available so 100% is always reachable.
+        let (sw, sh) = (screen_width(), screen_height());
+        let delta = p_screen - self.aim_grab;
+        let dist_px = delta.length();
+        let base_span = sw.min(sh) * FULL_PULL_SCREEN_FRAC;
+        let span = if dist_px > 1.0 {
+            let d = delta / dist_px;
+            let g = self.aim_grab;
+            let tx = if d.x > 1e-4 { (sw - 2.0 - g.x) / d.x } else if d.x < -1e-4 { (g.x - 2.0) / -d.x } else { f32::INFINITY };
+            let ty = if d.y > 1e-4 { (sh - 2.0 - g.y) / d.y } else if d.y < -1e-4 { (g.y - 2.0) / -d.y } else { f32::INFINITY };
+            base_span.min(tx.min(ty).max(24.0))
+        } else {
+            base_span
+        };
+        let power = power_from_span(dist_px, span);
 
         let mut clamped = false;
         if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
