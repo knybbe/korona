@@ -109,7 +109,7 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.7")) {
+        if (!badgeText || !badgeText.includes("v0.1.8")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
@@ -249,17 +249,33 @@ async function clickA11y(page, labelRegex) {
             errors.push("Expected 'Pieces moving…' while moving, got: " + stMoving.status);
           }
 
-          let sawBanner = null;
           let sawBanner2 = null;
-          for (let k = 0; k < 40 && !sawBanner2; k++) {
-            await page.waitForTimeout(200);
+          let aiStartT = null, aiShotDelay = null, aiStatusEarly = false;
+          for (let k = 0; k < 240 && !sawBanner2; k++) {
+            await page.waitForTimeout(50);
             const sb = await getState(page);
-            if (sb.banner) { sawBanner2 = sb.banner; await page.screenshot({ path: path.join(OUT_DIR, prefix + "-banner.png") }); }
+            if (sb.phase !== "moving" && sb.banner) {
+              sawBanner2 = sb.banner;
+              aiStartT = Date.now();
+              if (sb.popupBanner !== null || sb.postShotBlocking) errors.push("Blocking/popup banner after shot: " + JSON.stringify(sb));
+              if (/tap/i.test(sb.status || "")) errors.push("Tap-to-continue still shown: " + sb.status);
+              if (sb.aiDelayS !== 1) errors.push("AI delay not 1.0 s: " + sb.aiDelayS);
+              await page.screenshot({ path: path.join(OUT_DIR, prefix + "-banner.png") });
+              // wait for AI to fire: shotCount increments
+              const sc0 = sb.shotCount;
+              for (let j = 0; j < 60; j++) {
+                await page.waitForTimeout(50);
+                const s2 = await getState(page);
+                if (s2.status === "AI is aiming…") aiStatusEarly = true;
+                if (s2.shotCount > sc0) { aiShotDelay = (Date.now() - aiStartT) / 1000; break; }
+              }
+            }
           }
-          if (!sawBanner2) { shotWorked = false; errors.push("No result banner after shot"); }
-          else console.log("BANNER " + prefix + " " + sawBanner2);
+          if (!sawBanner2) { shotWorked = false; errors.push("No result text in static banner after shot: " + JSON.stringify(await getState(page)).slice(0,600)); }
+          else console.log("BANNER " + prefix + " " + sawBanner2 + " aiDelay=" + aiShotDelay);
+          if (aiShotDelay !== null && (aiShotDelay < 0.8 || aiShotDelay > 1.8)) errors.push("AI shot delay out of range: " + aiShotDelay);
           let sawAiTurn = false;
-          let sawAiStatus = false;
+          let sawAiStatus = aiStatusEarly;
           for (let step = 0; step < 30; step++) {
             await page.waitForTimeout(220);
             const st = await getState(page);

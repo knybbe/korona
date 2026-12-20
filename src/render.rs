@@ -140,7 +140,7 @@ impl BoardCamera {
         let aspect = sw / sh;
         let compact_landscape = sh <= 450.0 && aspect > 1.35;
 
-        let top_pad = if compact_landscape { 48.0 } else { 104.0 };
+        let top_pad = if compact_landscape { 48.0 } else { 116.0 };
         let bot_pad = if compact_landscape { 32.0 } else { 12.0 };
         let usable_v = ((sh - top_pad - bot_pad) / sh).clamp(0.45, 0.92);
 

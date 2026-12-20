@@ -313,9 +313,7 @@ impl App {
         aim_clamped: bool,
         over_cancel: bool,
     ) -> (&'static str, bool) {
-        if self.state.has_active_banner() {
-            ("Tap banner to continue", false)
-        } else if self.state.phase == MatchPhase::Moving || self.state.is_post_shot_busy() {
+        if self.state.phase == MatchPhase::Moving || self.state.is_post_shot_busy() {
             ("Pieces moving…", false)
         } else if (self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus)
             && !self.state.is_active_human()
@@ -1064,11 +1062,18 @@ impl App {
             s.push_str("null");
         }
         s.push_str(",\"banner\":");
+        if self.state.last_result.is_empty() {
+            s.push_str("null");
+        } else {
+            push_json_str(&mut s, &self.state.last_result);
+        }
+        s.push_str(",\"popupBanner\":");
         if let Some((b, _, _)) = self.state.active_banner() {
             push_json_str(&mut s, b);
         } else {
             s.push_str("null");
         }
+        s.push_str(&format!(",\"postShotBlocking\":{},\"aiDelayS\":{}", self.state.is_post_shot_busy(), AI_AIM_DURATION_S));
         s.push_str(",\"status\":");
         push_json_str(&mut s, status_strip_text);
         s.push('}');

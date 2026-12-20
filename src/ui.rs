@@ -347,11 +347,7 @@ impl UiSystem {
         if !modal_open {
             self.draw_top_hud(ctx, &pal, false);
             self.draw_bottom_or_side_strip(ctx, &pal);
-            if ctx.state.has_active_banner() {
-                self.draw_result_banner(ctx, &pal);
-            } else {
-                self.draw_coach_callout(ctx, &pal);
-            }
+            self.draw_coach_callout(ctx, &pal);
         }
 
         match ctx.overlay {
@@ -532,26 +528,10 @@ impl UiSystem {
             let card = Rect::new(6.0, 56.0, card_w, card_h);
             draw_rounded_box(card, 12.0, pal.hud_bg, Some(pal.card_border));
 
-            let pow_w = 0.0;
-            let text_w = card.w - 16.0 - pow_w;
-            let lines = self.wrap_lines(status_msg, 11.5, text_w);
-            if lines.len() <= 2 {
-                for (idx, ln) in lines.iter().enumerate() {
-                    self.draw_clamped_text(
-                        ln,
-                        card.x + 8.0,
-                        card.y + 18.0 + idx as f32 * 15.0,
-                        11.5,
-                        text_w,
-                        status_col,
-                    );
-                }
-            } else {
-                self.draw_clamped_text(&lines[0], card.x + 8.0, card.y + 16.0, 11.0, text_w, status_col);
-                self.draw_clamped_text(&lines[1], card.x + 8.0, card.y + 30.0, 11.0, text_w, status_col);
-                let tail = lines[2..].join(" ");
-                self.draw_clamped_text(&tail, card.x + 8.0, card.y + 44.0, 11.0, text_w, status_col);
-            }
+            let text_w = card.w - 16.0;
+            let row1 = banner_row1(state);
+            self.draw_clamped_text(&row1, card.x + 8.0, card.y + 20.0, 12.0, text_w, pal.text);
+            self.draw_clamped_text(status_msg, card.x + 8.0, card.y + 40.0, 11.5, text_w, if ctx.status_strip_warn { status_col } else { pal.muted });
             if ctx.aiming {
                 if self.power_readout_anchor.is_none() {
                     self.power_readout_anchor = Some(vec2(card.x + card.w - 24.0, card.y));
@@ -618,40 +598,12 @@ impl UiSystem {
             } else {
                 max_bar_w
             };
-            let pill = Rect::new(bar_x, bar_y, pill_w, 44.0);
+            let pill = Rect::new(bar_x, bar_y, pill_w, BANNER_H);
             draw_rounded_box(pill, 12.0, pal.hud_bg, Some(pal.card_border));
-
-            let pow_badge_w = 0.0;
-            let text_max_w = (pill.w - 20.0 - pow_badge_w).max(96.0);
-            let wrapped = self.wrap_lines(status_msg, 12.5, text_max_w);
-            if wrapped.len() <= 1 {
-                self.draw_clamped_text(
-                    status_msg,
-                    pill.x + 10.0,
-                    pill.y + 26.0,
-                    12.5,
-                    text_max_w,
-                    status_col,
-                );
-            } else {
-                let second_line = wrapped[1..].join(" ");
-                self.draw_clamped_text(
-                    &wrapped[0],
-                    pill.x + 10.0,
-                    pill.y + 17.0,
-                    11.5,
-                    text_max_w,
-                    status_col,
-                );
-                self.draw_clamped_text(
-                    &second_line,
-                    pill.x + 10.0,
-                    pill.y + 32.0,
-                    11.5,
-                    text_max_w,
-                    status_col,
-                );
-            }
+            let text_max_w = (pill.w - 20.0).max(96.0);
+            let row1 = banner_row1(state);
+            self.draw_clamped_text(&row1, pill.x + 10.0, pill.y + 20.0, 13.0, text_max_w, pal.text);
+            self.draw_clamped_text(status_msg, pill.x + 10.0, pill.y + 39.0, 12.0, text_max_w, if ctx.status_strip_warn { status_col } else { pal.muted });
 
             if ctx.aiming {
                 if self.power_readout_anchor.is_none() {
@@ -661,14 +613,14 @@ impl UiSystem {
 
             if show_power {
                 draw_power_bar(
-                    Rect::new(pill.x + 10.0, pill.y + pill.h - 6.0, pill.w - 20.0, 3.5),
+                    Rect::new(pill.x + 10.0, pill.y + pill.h - 7.0, pill.w - 20.0, 4.0),
                     power,
                     pal,
                 );
             }
 
             if has_cancel {
-                let r_cancel = Rect::new(pill.x + pill.w + 6.0, bar_y, right_btn_w, 44.0);
+                let r_cancel = Rect::new(pill.x + pill.w + 6.0, bar_y, right_btn_w, BANNER_H);
                 self.cancel_btn_rect = Some(r_cancel);
                 self.draw_pill_button(
                     r_cancel,
@@ -683,7 +635,7 @@ impl UiSystem {
                     None,
                 );
             } else if has_skip {
-                let r_skip = Rect::new(pill.x + pill.w + 6.0, bar_y, right_btn_w, 44.0);
+                let r_skip = Rect::new(pill.x + pill.w + 6.0, bar_y, right_btn_w, BANNER_H);
                 let label = if sw < 400.0 {
                     "Skip"
                 } else {
@@ -2065,5 +2017,17 @@ fn draw_rounded_border(rect: Rect, r: f32, thickness: f32, color: Color) {
                 color,
             );
         }
+    }
+}
+
+/// Height of the single static two-row status banner (v0.1.8).
+pub const BANNER_H: f32 = 52.0;
+
+/// Row 1 of the static banner: latest shot result, or opening info before the first shot.
+pub fn banner_row1(state: &crate::rules::MatchState) -> String {
+    if !state.last_result.is_empty() {
+        state.last_result.clone()
+    } else {
+        "Opening break: hit the pack firmly".to_owned()
     }
 }

@@ -310,13 +310,13 @@ pub const FULL_PULL_SCREEN_FRAC: f32 = 0.25;
 pub const POWER_CURVE_EXP: f32 = 1.1;
 
 /// Seconds to pause with all bodies at rest before showing the post-shot result banner.
-pub const POST_STOP_DELAY_S: f32 = 0.8;
+pub const POST_STOP_DELAY_S: f32 = 0.0;
 /// Seconds to show the post-shot result banner (tappable to dismiss) before switching turns.
-pub const BANNER_DURATION_S: f32 = 2.0;
+pub const BANNER_DURATION_S: f32 = 0.0;
 /// Seconds to pulse pocket rings and glow returned/restored pieces.
 pub const HIGHLIGHT_DURATION_S: f32 = 1.5;
 /// Seconds AI shows its stick and aim line before firing.
-pub const AI_AIM_DURATION_S: f32 = 0.7;
+pub const AI_AIM_DURATION_S: f32 = 1.0;
 
 /// Compute forward-clamped aim angle (`[-80°, +80°]`) and whether clamping occurred
 /// from a local-space pull vector (`molo_local - finger_local`, where `+Y` is straight forward).
@@ -598,6 +598,8 @@ pub struct MatchState {
     teikkaus_touched_pieces: bool,
 
     pub post_shot: Option<PostShotState>,
+    /// Latest shot result / event text shown in row 1 of the static banner.
+    pub last_result: String,
     pub pocket_highlights: [f32; 4],
     pub returned_highlights: Vec<(usize, f32)>,
 
@@ -638,6 +640,7 @@ impl MatchState {
             pre_teikkaus_discs: Vec::new(),
             teikkaus_touched_pieces: false,
             post_shot: None,
+            last_result: String::new(),
             pocket_highlights: [0.0; 4],
             returned_highlights: Vec::new(),
             shot_count: 0,
@@ -670,6 +673,7 @@ impl MatchState {
         self.pre_teikkaus_discs.clear();
         self.teikkaus_touched_pieces = false;
         self.post_shot = None;
+        self.last_result.clear();
         self.pocket_highlights = [0.0; 4];
         self.returned_highlights.clear();
 
@@ -700,6 +704,7 @@ impl MatchState {
         self.teikkaus_was_moving = false;
         self.teikkaus_touched_pieces = false;
         self.post_shot = None;
+        self.last_result.clear();
         self.pocket_highlights = [0.0; 4];
         self.returned_highlights.clear();
         self.teikkaus_queue.clear();
@@ -1062,6 +1067,7 @@ impl MatchState {
         let final_vel = vel.normalize() * speed;
 
         self.post_shot = None;
+        self.last_result.clear();
         if self.phase == MatchPhase::Teikkaus {
             self.teikkaus_was_moving = true;
             self.teikkaus_touched_pieces = false;
@@ -1115,58 +1121,8 @@ impl MatchState {
     pub fn step_frame(&mut self, frame_dt: f32) -> StepAudio {
         self.tick_highlights(frame_dt);
 
-        if let Some(post) = self.post_shot.take() {
-            match post {
-                PostShotState::Pause { timer } => {
-                    let rem = timer - frame_dt;
-                    if rem <= 0.0 {
-                        let over = -rem;
-                        self.enter_post_shot_banner();
-                        if over > 0.0 {
-                            self.tick_highlights(over);
-                            if let Some(PostShotState::Banner {
-                                timer: b_timer,
-                                text,
-                                tone,
-                                transition,
-                            }) = self.post_shot.take()
-                            {
-                                let b_rem = b_timer - over;
-                                if b_rem <= 0.0 {
-                                    self.commit_transition(transition);
-                                } else {
-                                    self.post_shot = Some(PostShotState::Banner {
-                                        timer: b_rem,
-                                        text,
-                                        tone,
-                                        transition,
-                                    });
-                                }
-                            }
-                        }
-                    } else {
-                        self.post_shot = Some(PostShotState::Pause { timer: rem });
-                    }
-                }
-                PostShotState::Banner {
-                    timer,
-                    text,
-                    tone,
-                    transition,
-                } => {
-                    let rem = timer - frame_dt;
-                    if rem <= 0.0 {
-                        self.commit_transition(transition);
-                    } else {
-                        self.post_shot = Some(PostShotState::Banner {
-                            timer: rem,
-                            text,
-                            tone,
-                            transition,
-                        });
-                    }
-                }
-            }
+        if self.post_shot.is_some() {
+            self.resolve_post_shot_now();
             return StepAudio::default();
         }
 
@@ -1177,8 +1133,25 @@ impl MatchState {
         if self.world.is_settled() {
             self.world.stop_all();
             self.begin_post_shot_pause();
+            // v0.1.8: no settle pause, no blocking banner; resolve immediately.
+            self.resolve_post_shot_now();
         }
         audio
+    }
+
+    /// v0.1.8: resolve the shot outcome at once. The result text stays in last_result
+    /// (row 1 of the static banner) while the next turn starts immediately.
+    fn resolve_post_shot_now(&mut self) {
+        for _ in 0..4 {
+            match self.post_shot.take() {
+                Some(PostShotState::Pause { .. }) => self.enter_post_shot_banner(),
+                Some(PostShotState::Banner { text, transition, .. }) => {
+                    self.commit_transition(transition);
+                    self.last_result = text;
+                }
+                None => break,
+            }
+        }
     }
 
     fn tick_highlights(&mut self, dt: f32) {
@@ -2706,82 +2679,38 @@ mod tests {
 
         m.execute_shot_world(dir * 2.10).unwrap();
 
-        // Step frame-by-frame until physics stops; verify remaining never drops below 8 even mid-shot!
         let mut saw_raw_pocket_mid_shot = false;
         for _ in 0..900 {
-            if m.post_shot.is_some() {
+            if m.phase != MatchPhase::Moving {
                 break;
             }
             m.step_frame(1.0 / 60.0);
-            if m.world
-                .discs
-                .iter()
-                .any(|d| matches!(d.state, BodyState::Pocketed { .. }))
-            {
+            if m.world.discs.iter().any(|d| matches!(d.state, BodyState::Pocketed { .. })) {
                 saw_raw_pocket_mid_shot = true;
             }
-            assert_eq!(
-                m.remaining_by_color(PieceColor::Red),
-                8,
-                "remaining red count must never drop during teikkaus"
-            );
+            assert_eq!(m.remaining_by_color(PieceColor::Red), 8);
             assert_eq!(m.pocketed_total_by_side, [0, 0, 0, 0]);
         }
-        assert!(
-            saw_raw_pocket_mid_shot,
-            "test setup must genuinely pocket a piece mid-teikkaus"
-        );
-        assert!(
-            m.post_shot.is_some(),
-            "shot should have entered post-stop pause"
-        );
-
-        // Immediately upon stopping, all disturbed/pocketed discs must be restored to pre-shot positions.
+        assert!(saw_raw_pocket_mid_shot, "test setup must genuinely pocket a piece mid-teikkaus");
+        assert!(m.post_shot.is_none(), "v0.1.8: no blocking post-shot state");
         for (id, pre_pos) in &expected_positions {
             let d = m.world.discs.iter().find(|d| d.id == *id).unwrap();
             assert_eq!(d.state, BodyState::OnBoard);
-            assert!(
-                d.pos.distance(*pre_pos) < 1e-5,
-                "disc {id} not restored to pre-shot pos: got {:?}, expected {:?}",
-                d.pos,
-                pre_pos
-            );
+            assert!(d.pos.distance(*pre_pos) < 1e-5, "disc {id} not restored");
         }
-
-        // Advance past 0.8 s pause -> disqualified banner appears before switching to North!
-        m.step_frame(0.85);
-        assert_eq!(
-            m.active_seat,
-            Seat::South,
-            "turn must not switch while banner is shown"
-        );
-        let (btxt, _, _) = m.active_banner().expect("expected teikkaus result banner");
-        assert!(
-            btxt.contains("disqualified (touched pieces)"),
-            "unexpected teikkaus banner: {btxt}"
-        );
-        assert_eq!(m.pocket_highlights, [0.0; 4], "teikkaus must never pulse pocket score rings");
-
-        // Dismiss banner -> advances to North's teikkaus shot; North banks cleanly -> summary banner.
-        assert!(m.dismiss_banner());
+        assert!(m.last_result.contains("disqualified (touched pieces)"), "row1: {}", m.last_result);
+        assert_eq!(m.pocket_highlights, [0.0; 4]);
         assert_eq!(m.active_seat, Seat::North);
         assert_eq!(m.phase, MatchPhase::Teikkaus);
         m.place_molo_norm(0.75);
         m.execute_shot_world(vec2(0.0, -2.40)).unwrap();
-        while m.post_shot.is_none() {
+        while m.phase == MatchPhase::Moving {
             m.step_frame(1.0 / 60.0);
         }
-        m.step_frame(0.85);
-        let (summary_banner, _, _) = m
-            .active_banner()
-            .expect("expected final teikkaus summary banner");
         assert!(
-            summary_banner.contains("You: disqualified (touched pieces)")
-                && summary_banner.contains("North:")
-                && summary_banner.contains("cm - North starts"),
-            "unexpected final teikkaus summary banner: {summary_banner}"
+            m.last_result.contains("You: disqualified (touched pieces)") && m.last_result.contains("cm - North starts"),
+            "unexpected summary: {}", m.last_result
         );
-        m.step_frame(2.05);
         assert_eq!(m.phase, MatchPhase::Aim);
         assert_eq!(m.active_seat, Seat::North);
         assert_eq!(m.remaining_by_color(PieceColor::Red), 8);
@@ -2789,69 +2718,27 @@ mod tests {
     }
 
     #[test]
-    fn post_shot_waits_0_8s_then_shows_2s_banner_before_turn_switch_and_supports_tap_dismiss() {
-        let mut cfg = MatchConfig::default(); // South human vs North AI
+    fn shot_result_goes_to_static_banner_without_blocking_next_turn() {
+        let mut cfg = MatchConfig::default();
         cfg.seat_human = [true, false, false, false];
         let mut m = MatchState::new(cfg);
         m.skip_teikkaus();
-        assert_eq!(m.active_seat, Seat::South);
-
-        // 1. Miss shot -> 0.8 s pause (no banner, still South) -> 2.0 s banner (still South) -> North's turn.
         m.place_molo_norm(-0.85);
         m.execute_shot_world(vec2(0.0, 0.75)).unwrap();
-        while m.post_shot.is_none() {
+        let mut frames = 0;
+        while m.phase == MatchPhase::Moving {
             m.step_frame(1.0 / 60.0);
-            assert!(m.active_banner().is_none());
-            assert_eq!(m.active_seat, Seat::South);
+            frames += 1;
+            assert!(frames < 2000);
         }
-
-        // At +0.5 s after stop: still in 0.8 s pause, no banner yet, turn not switched.
-        m.step_frame(0.50);
+        // The very frame pieces stop, the turn has switched and nothing blocks input.
+        assert!(m.post_shot.is_none());
         assert!(m.active_banner().is_none());
-        assert_eq!(m.active_seat, Seat::South);
-        assert_eq!(m.phase, MatchPhase::Moving);
-
-        // At +0.35 s (0.85 s after stop): result banner appears, turn STILL has not switched!
-        m.step_frame(0.35);
-        let (banner, _, rem) = m.active_banner().expect("banner should appear after 0.8 s");
-        assert_eq!(banner, "Nothing pocketed - North's turn");
-        assert!(rem > 1.8 && rem <= 2.0);
-        assert_eq!(m.active_seat, Seat::South);
-
-        // At +1.5 s into banner (1.55 s elapsed of 2.0 s): still showing banner, still South!
-        m.step_frame(1.50);
-        assert!(m.active_banner().is_some());
-        assert_eq!(m.active_seat, Seat::South);
-
-        // At +0.55 s (2.10 s into banner): banner finishes and turn now switches to North!
-        m.step_frame(0.55);
-        assert!(m.active_banner().is_none());
+        assert_eq!(m.last_result, "Nothing pocketed - North's turn");
         assert_eq!(m.active_seat, Seat::North);
         assert_eq!(m.phase, MatchPhase::Aim);
-
-        // 2. Foul with returned piece + tap-to-dismiss banner early + highlight timers.
-        m.active_seat = Seat::South;
-        m.world.discs[0].state = BodyState::Pocketed { pocket_idx: 2 };
-        assert_eq!(m.remaining_for_side(0), 7);
-        m.place_molo_norm(1.0);
-        let to_ne = (POCKETS[2] - m.world.molo.pos).normalize();
-        m.execute_shot_world(to_ne * 2.3).unwrap();
-        while m.post_shot.is_none() {
-            m.step_frame(1.0 / 60.0);
-        }
-        m.step_frame(0.82);
-        let (foul_banner, _, _) = m.active_banner().expect("expected foul banner");
-        assert_eq!(foul_banner, "Foul: molo pocketed - 1 piece returned");
-        assert_eq!(m.active_seat, Seat::South);
-        assert!(
-            m.returned_disc_glow(m.world.discs[0].id) > 1.4,
-            "returned piece must glow for ~1.5 s"
-        );
-
-        // Tap to dismiss immediately commits the turn switch without waiting the remaining ~2 s!
-        assert!(m.dismiss_banner());
-        assert!(m.active_banner().is_none());
-        assert_eq!(m.active_seat, Seat::North);
-        assert_eq!(m.phase, MatchPhase::Aim);
+        assert_eq!(AI_AIM_DURATION_S, 1.0);
+        assert_eq!(POST_STOP_DELAY_S + BANNER_DURATION_S, 0.0);
     }
+
 }
