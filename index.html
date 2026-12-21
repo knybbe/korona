@@ -12,6 +12,7 @@
 <meta property="og:description" content="Classic Finnish wooden disc table game. A browser preview by Newborg Game Labs.">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2.5' fill='%239e682a'/%3E%3Crect x='1.5' y='1.5' width='13' height='13' rx='1.5' fill='%23e4c389'/%3E%3Ccircle cx='2.5' cy='2.5' r='1.3' fill='%2326180f'/%3E%3Ccircle cx='13.5' cy='2.5' r='1.3' fill='%2326180f'/%3E%3Ccircle cx='2.5' cy='13.5' r='1.3' fill='%2326180f'/%3E%3Ccircle cx='13.5' cy='13.5' r='1.3' fill='%2326180f'/%3E%3Ccircle cx='8' cy='8' r='3.1' fill='none' stroke='%232c1d12' stroke-width='0.6'/%3E%3Ccircle cx='6.2' cy='5.8' r='1.5' fill='%23c62828'/%3E%3Ccircle cx='6.2' cy='5.8' r='0.45' fill='%23e4c389'/%3E%3Ccircle cx='9.8' cy='6.4' r='1.5' fill='%23212121'/%3E%3Ccircle cx='9.8' cy='6.4' r='0.45' fill='%23e4c389'/%3E%3Ccircle cx='8' cy='11.2' r='1.9' fill='%23f2e5c6' stroke='%237a5224' stroke-width='0.5'/%3E%3Ccircle cx='8' cy='11.2' r='0.55' fill='%232c1d12'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="newborg-settings.css">
 <style>
 :root{
   color-scheme:light dark;
@@ -28,7 +29,7 @@
   --room-bg:#efe4cf;
 }
 @media (prefers-color-scheme:dark){
-  :root{
+  :root:not(.light):not([data-theme="light"]){
     --background:223 52.9% 6.7%;
     --foreground:208 100% 97.1%;
     --muted:217 32.6% 17.5%;
@@ -41,6 +42,19 @@
     --border:214 52% 24.5%;
     --room-bg:#161b22;
   }
+}
+html.dark,html[data-theme="dark"]{
+  --background:223 52.9% 6.7%;
+  --foreground:208 100% 97.1%;
+  --muted:217 32.6% 17.5%;
+  --muted-foreground:208 34.5% 67.1%;
+  --card:222 47.4% 11.2%;
+  --primary:198 93.2% 59.6%;
+  --primary-foreground:223 52.9% 6.7%;
+  --primary-hover:199 95.5% 73.9%;
+  --secondary:213 93.9% 67.8%;
+  --border:214 52% 24.5%;
+  --room-bg:#161b22;
 }
 html,body{margin:0;height:100%;background:var(--room-bg);color:hsl(var(--foreground));overflow:hidden;
   overscroll-behavior:none;-webkit-user-select:none;user-select:none;
@@ -95,6 +109,10 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 .a11y-layer{position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;
   clip-path:inset(50%);white-space:nowrap;pointer-events:none;border:0;padding:0;margin:0}
 .a11y-layer button{pointer-events:none;background:hsl(var(--background));color:hsl(var(--foreground))}
+.k-game-slot{display:flex;flex-direction:column;gap:12px}
+.k-seg-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-seg-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-actions-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px;padding-top:2px}
 @media (max-height:430px){
   .card{flex-direction:row;flex-wrap:wrap;justify-content:center;width:min(520px,100%);gap:14px 20px;padding:14px 20px;text-align:left}
   .card-body{display:flex;flex-direction:column;align-items:flex-start;gap:8px;flex:1;min-width:200px}
@@ -122,174 +140,489 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         <div id="err" role="alert"></div>
       </div>
     </div>
-    <div class="badge">v0.1.8 · 171d920</div>
+    <div class="badge">v0.1.9 · 0e3251c</div>
   </div>
   <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </main>
-<script>
-(function(){
-  "use strict";
-  var wrapEl = document.getElementById("wrap");
-  var msg = document.getElementById("msg"), errBox = document.getElementById("err"), loadEl = document.getElementById("load");
-  var liveEl = document.getElementById("live"), a11yEl = document.getElementById("a11y-controls");
-  var helpTextEl = document.getElementById("help-text");
-  var liveTimer = 0;
-  var latestStateJson = "{}";
+<script type="module">
+import { createGameSettings } from "./newborg-settings.js";
 
-  var darkMql = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  var isDark = darkMql ? !!darkMql.matches : false;
-  if (darkMql && typeof darkMql.addEventListener === "function") {
-    darkMql.addEventListener("change", function(e){ isDark = !!e.matches; });
+const wrapEl = document.getElementById("wrap");
+const msg = document.getElementById("msg"), errBox = document.getElementById("err"), loadEl = document.getElementById("load");
+const liveEl = document.getElementById("live"), a11yEl = document.getElementById("a11y-controls");
+const helpTextEl = document.getElementById("help-text");
+const canvas = document.getElementById("glcanvas");
+let liveTimer = 0;
+let latestStateJson = "{}";
+const heldCodes = new Set();
+
+const darkMql = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+let isDark = darkMql ? !!darkMql.matches : false;
+if (darkMql && typeof darkMql.addEventListener === "function") {
+  darkMql.addEventListener("change", function(e){ isDark = !!e.matches; });
+}
+
+const reduceMql = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+let isReducedMotion = reduceMql ? !!reduceMql.matches : false;
+if (reduceMql && typeof reduceMql.addEventListener === "function") {
+  reduceMql.addEventListener("change", function(e){ isReducedMotion = !!e.matches; });
+}
+
+function sendAction(code, arg){
+  if (window.wasm_exports && typeof window.wasm_exports.korona_action === "function") {
+    window.wasm_exports.korona_action(code, arg || 0);
   }
+}
 
-  var reduceMql = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
-  var isReducedMotion = reduceMql ? !!reduceMql.matches : false;
-  if (reduceMql && typeof reduceMql.addEventListener === "function") {
-    reduceMql.addEventListener("change", function(e){ isReducedMotion = !!e.matches; });
+function themeCode(theme){
+  if (theme === "light") return 1;
+  if (theme === "dark") return 2;
+  return 0;
+}
+
+function syncAudioToWasm(audio){
+  if (!audio) return;
+  if (window.wasm_exports && typeof window.wasm_exports.korona_set_audio === "function") {
+    window.wasm_exports.korona_set_audio(audio.muted ? 1 : 0, audio.volume);
   }
+}
 
-  function announceLive(text){
-    clearTimeout(liveTimer);
-    liveEl.textContent = "";
-    liveTimer = setTimeout(function(){ liveEl.textContent = text; }, 25);
+function syncThemeToWasm(theme){
+  if (window.wasm_exports && typeof window.wasm_exports.korona_set_theme === "function") {
+    window.wasm_exports.korona_set_theme(themeCode(theme));
   }
+}
 
-  function reportFocus(code, arg){
-    if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_focus === "function") {
-      wasm_exports.korona_focus(code, arg);
+function pushInputBits(){
+  if (!window.wasm_exports || typeof window.wasm_exports.korona_set_input_bits !== "function") return;
+  let bits = 0;
+  for (const code of heldCodes) {
+    if (settings.matchesAction(code, "aimLeft")) bits |= 1;
+    if (settings.matchesAction(code, "aimRight")) bits |= 2;
+    if (settings.matchesAction(code, "powerUp")) bits |= 4;
+    if (settings.matchesAction(code, "powerDown")) bits |= 8;
+    if (settings.matchesAction(code, "fineAim")) bits |= 16;
+  }
+  window.wasm_exports.korona_set_input_bits(bits);
+}
+
+function clearHeldKeys(){
+  if (heldCodes.size === 0) {
+    if (window.wasm_exports && typeof window.wasm_exports.korona_set_input_bits === "function") {
+      window.wasm_exports.korona_set_input_bits(0);
     }
+    return;
   }
+  heldCodes.clear();
+  pushInputBits();
+}
 
-  function korona_sync(jsonStr){
-    var data;
-    try { data = JSON.parse(jsonStr); } catch (e) { return; }
-    var active = a11yEl.contains(document.activeElement) ? document.activeElement : null;
-    var activeId = active ? active.dataset.id : null;
-    a11yEl.dataset.screen = data.screen || "";
-    if (helpTextEl) helpTextEl.textContent = data.help_text || "";
-    var frag = document.createDocumentFragment();
-    var refocus = null;
-    var list = Array.isArray(data.buttons) ? data.buttons : [];
-    for (var i = 0; i < list.length; i++) {
-      (function(item){
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.textContent = item.label;
-        btn.dataset.code = String(item.code);
-        btn.dataset.arg = String(item.arg || 0);
-        if (item.id) btn.dataset.id = item.id;
-        if (typeof item.pressed === "boolean") {
-          btn.setAttribute("aria-pressed", item.pressed ? "true" : "false");
-        }
-        if (item.disabled) {
-          btn.disabled = true;
-          btn.setAttribute("aria-disabled", "true");
-        }
-        btn.addEventListener("click", function(){
-          if (item.disabled) return;
-          if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_action === "function") {
-            wasm_exports.korona_action(item.code, item.arg || 0);
-          }
-        });
-        if (activeId && item.id === activeId && !item.disabled) {
-          refocus = btn;
-        }
-        frag.appendChild(btn);
-      })(list[i]);
+function isHeldAction(e){
+  return settings.matchesAction(e, "aimLeft")
+    || settings.matchesAction(e, "aimRight")
+    || settings.matchesAction(e, "powerUp")
+    || settings.matchesAction(e, "powerDown")
+    || settings.matchesAction(e, "fineAim");
+}
+
+function parseLatestState(){
+  try { return JSON.parse(latestStateJson || "{}"); } catch { return {}; }
+}
+
+let gameSlotRefs = null;
+function makeSegGroup(items, cls){
+  const wrap = document.createElement("div");
+  wrap.className = cls || "ngl-segmented";
+  wrap.setAttribute("role", "group");
+  const btns = new Map();
+  for (const item of items) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "ngl-segment-btn";
+    b.textContent = item.label;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", item.onClick);
+    btns.set(item.id, b);
+    wrap.appendChild(b);
+  }
+  return { wrap, btns };
+}
+
+function setSegActive(btns, activeId){
+  for (const [id, b] of btns.entries()) {
+    const on = id === activeId;
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+function syncGameSlot(){
+  if (!gameSlotRefs) return;
+  const st = parseLatestState();
+  const draft = st.draft || {};
+  const mode = draft.mode || st.mode || "2p";
+  const physics = draft.physics || st.physics || "realistic";
+  const ai = draft.ai || st.aiDifficulty || "Normal";
+  const seats = Array.isArray(draft.seats) ? draft.seats : [true, false, false, false];
+
+  setSegActive(gameSlotRefs.modeBtns, mode);
+  setSegActive(gameSlotRefs.physicsBtns, physics);
+  setSegActive(gameSlotRefs.aiBtns, ai);
+
+  const is2p = mode === "2p";
+  gameSlotRefs.seatsWrap.className = is2p ? "k-seg-2" : "k-seg-4";
+  for (let i = 0; i < 4; i++) {
+    const btn = gameSlotRefs.seatBtns[i];
+    const visible = !is2p || i < 2;
+    btn.hidden = !visible;
+    const isHuman = !!seats[i];
+    btn.textContent = gameSlotRefs.seatShort[i] + ": " + (isHuman ? "You" : "AI");
+    btn.classList.toggle("is-active", isHuman);
+    btn.setAttribute("aria-pressed", isHuman ? "true" : "false");
+  }
+}
+
+function mountGameSlot(container){
+  const root = document.createElement("div");
+  root.className = "k-game-slot";
+
+  const modeGroup = document.createElement("div");
+  modeGroup.className = "ngl-group";
+  const modeTitle = document.createElement("div");
+  modeTitle.className = "ngl-setting-name";
+  modeTitle.textContent = "Mode";
+  const modes = makeSegGroup([
+    { id: "2p", label: "2P", onClick: () => sendAction(1, 0) },
+    { id: "4p-team", label: "4P Partners", onClick: () => sendAction(1, 1) },
+    { id: "4p-ffa", label: "4P FFA", onClick: () => sendAction(1, 2) },
+  ]);
+  modes.wrap.setAttribute("aria-label", "Game mode");
+  modeGroup.append(modeTitle, modes.wrap);
+
+  const seatsTitle = document.createElement("div");
+  seatsTitle.className = "ngl-setting-name";
+  seatsTitle.textContent = "Players";
+  const seatShort = ["S", "N", "E", "W"];
+  const seatsWrap = document.createElement("div");
+  seatsWrap.className = "k-seg-2";
+  seatsWrap.setAttribute("role", "group");
+  seatsWrap.setAttribute("aria-label", "Players");
+  const seatBtns = seatShort.map((s, idx) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "ngl-segment-btn";
+    b.textContent = s + ": " + (idx === 0 ? "You" : "AI");
+    b.addEventListener("click", () => sendAction(2, idx));
+    seatsWrap.appendChild(b);
+    return b;
+  });
+  modeGroup.append(seatsTitle, seatsWrap);
+
+  const tuneGroup = document.createElement("div");
+  tuneGroup.className = "ngl-group";
+  const physTitle = document.createElement("div");
+  physTitle.className = "ngl-setting-name";
+  physTitle.textContent = "Physics Preset";
+  const physics = makeSegGroup([
+    { id: "realistic", label: "Realistic", onClick: () => sendAction(4, 0) },
+    { id: "forgiving", label: "Forgiving", onClick: () => sendAction(4, 1) },
+  ], "k-seg-2");
+  physics.wrap.setAttribute("aria-label", "Physics preset");
+
+  const aiTitle = document.createElement("div");
+  aiTitle.className = "ngl-setting-name";
+  aiTitle.textContent = "AI Difficulty";
+  const ai = makeSegGroup([
+    { id: "Easy", label: "Easy", onClick: () => sendAction(3, 0) },
+    { id: "Normal", label: "Normal", onClick: () => sendAction(3, 1) },
+    { id: "Hard", label: "Hard", onClick: () => sendAction(3, 2) },
+  ]);
+  ai.wrap.setAttribute("aria-label", "AI difficulty");
+  tuneGroup.append(physTitle, physics.wrap, aiTitle, ai.wrap);
+
+  const actions = document.createElement("div");
+  actions.className = "k-actions-row";
+  const newBtn = document.createElement("button");
+  newBtn.type = "button";
+  newBtn.className = "ngl-btn ngl-btn-primary";
+  newBtn.textContent = "New Game";
+  newBtn.addEventListener("click", () => {
+    sendAction(5, 0);
+    settings.close();
+  });
+  const rulesBtn = document.createElement("button");
+  rulesBtn.type = "button";
+  rulesBtn.className = "ngl-btn ngl-btn-secondary";
+  rulesBtn.textContent = "Rules";
+  rulesBtn.addEventListener("click", () => {
+    settings.close();
+    sendAction(6, 0);
+  });
+  actions.append(newBtn, rulesBtn);
+
+  root.append(modeGroup, tuneGroup, actions);
+  container.appendChild(root);
+
+  gameSlotRefs = {
+    modeBtns: modes.btns,
+    physicsBtns: physics.btns,
+    aiBtns: ai.btns,
+    seatsWrap,
+    seatBtns,
+    seatShort,
+  };
+  syncGameSlot();
+}
+
+const settings = createGameSettings({
+  gameId: "korona",
+  title: "Korona",
+  subtitle: "v0.1.9 Preview",
+  actions: [
+    { id: "aimLeft", label: "Aim Left", defaultCodes: ["ArrowLeft", "KeyA"] },
+    { id: "aimRight", label: "Aim Right", defaultCodes: ["ArrowRight", "KeyD"] },
+    { id: "powerUp", label: "Power Up", defaultCodes: ["ArrowUp", "KeyW"] },
+    { id: "powerDown", label: "Power Down", defaultCodes: ["ArrowDown", "KeyS"] },
+    { id: "shoot", label: "Shoot", defaultCodes: ["Space", "Enter"] },
+    { id: "fineAim", label: "Fine Aim (hold)", defaultCodes: ["ShiftLeft"] },
+    { id: "settings", label: "Settings / Menu", defaultCodes: ["Escape"] },
+    { id: "mute", label: "Mute Audio", defaultCodes: ["Digit0"] },
+  ],
+  audio: { enabled: true, defaultMuted: false, defaultVolume: 0.8 },
+  display: { themes: true },
+  gameSlot: mountGameSlot,
+  onChange(snapshot, change) {
+    if (!change || change.section === "audio" || change.section === "all") {
+      syncAudioToWasm(snapshot.audio);
     }
-    a11yEl.textContent = "";
-    a11yEl.appendChild(frag);
-    if (refocus) refocus.focus();
-    else if (active) reportFocus(0, 0);
-    if (data.announce) announceLive(data.announce);
+    if (!change || change.section === "display" || change.section === "all") {
+      syncThemeToWasm(snapshot.display.theme);
+    }
+  },
+  onOpenChange(open) {
+    clearHeldKeys();
+    if (open) {
+      syncGameSlot();
+    } else if (ready) {
+      canvas.focus();
+    }
+  },
+});
+
+function announceLive(text){
+  clearTimeout(liveTimer);
+  liveEl.textContent = "";
+  liveTimer = setTimeout(function(){ liveEl.textContent = text; }, 25);
+}
+
+function reportFocus(code, arg){
+  if (window.wasm_exports && typeof window.wasm_exports.korona_focus === "function") {
+    window.wasm_exports.korona_focus(code, arg);
   }
+}
 
-  a11yEl.addEventListener("focusin", function(e){
-    var b = e.target;
-    if (b && b.dataset && b.dataset.code) reportFocus(+b.dataset.code, +(b.dataset.arg || 0));
-  });
-  a11yEl.addEventListener("focusout", function(e){
-    if (!a11yEl.contains(e.relatedTarget)) reportFocus(0, 0);
-  });
-
-  var params = new URLSearchParams(location.search);
-  if (params.get("debug") === "1") {
-    window.__korona_debug = {
-      getState: function(){ return latestStateJson; },
-      shoot: function(angleDeg, power01){
-        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
-          wasm_exports.korona_debug_cmd(1, Number(angleDeg) || 0, Number(power01) || 0.5);
-        }
-      },
-      moveMolo: function(normX){
-        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
-          wasm_exports.korona_debug_cmd(2, Number(normX) || 0, 0);
-        }
-      },
-      skipTeikkaus: function(){
-        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
-          wasm_exports.korona_debug_cmd(3, 0, 0);
-        }
-      },
-      setSeed: function(seed){
-        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_seed === "function") {
-          wasm_exports.korona_debug_seed((Number(seed) >>> 0));
-        }
-      },
-      openRules: function(){
-        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
-          wasm_exports.korona_debug_cmd(5, 0, 0);
-        }
-      },
-      openSetup: function(){
-        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
-          wasm_exports.korona_debug_cmd(6, 0, 0);
-        }
-      },
-      resetTips: function(){
-        try { localStorage.removeItem("korona-tips-done"); } catch (e) {}
-        if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.korona_debug_cmd === "function") {
-          wasm_exports.korona_debug_cmd(7, 0, 0);
-        }
-      }
-    };
-  }
-
-  var failed = false, ready = false;
-  function fail(text){
-    if (failed || ready) return;
-    failed = true;
-    msg.textContent = "";
-    errBox.style.display = "block";
-    errBox.textContent = "";
-    var p = document.createElement("div");
-    p.textContent = text;
-    var btn = document.createElement("button");
+function korona_sync(jsonStr){
+  let data;
+  try { data = JSON.parse(jsonStr); } catch (e) { return; }
+  const active = a11yEl.contains(document.activeElement) ? document.activeElement : null;
+  const activeId = active ? active.dataset.id : null;
+  a11yEl.dataset.screen = data.screen || "";
+  if (helpTextEl) helpTextEl.textContent = data.help_text || "";
+  const frag = document.createDocumentFragment();
+  let refocus = null;
+  const list = Array.isArray(data.buttons) ? data.buttons : [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn";
-    btn.textContent = "Reload";
-    btn.addEventListener("click", function(){ location.reload(); });
-    errBox.appendChild(p);
-    errBox.appendChild(btn);
+    btn.textContent = item.label;
+    btn.dataset.code = String(item.code);
+    btn.dataset.arg = String(item.arg || 0);
+    if (item.id) btn.dataset.id = item.id;
+    if (typeof item.pressed === "boolean") {
+      btn.setAttribute("aria-pressed", item.pressed ? "true" : "false");
+    }
+    if (item.disabled) {
+      btn.disabled = true;
+      btn.setAttribute("aria-disabled", "true");
+    }
+    btn.addEventListener("click", function(){
+      if (item.disabled) return;
+      sendAction(item.code, item.arg || 0);
+    });
+    if (activeId && item.id === activeId && !item.disabled) {
+      refocus = btn;
+    }
+    frag.appendChild(btn);
   }
-  window.addEventListener("error", function(e){ if (!ready) fail("The game failed to start: " + (e.message || "script error")); });
-  window.addEventListener("unhandledrejection", function(e){ if (!ready) fail("The game failed to start: " + (e.reason && e.reason.message || e.reason)); });
+  a11yEl.textContent = "";
+  a11yEl.appendChild(frag);
+  if (refocus && !settings.isOpen()) refocus.focus();
+  else if (active && !settings.isOpen()) reportFocus(0, 0);
+  if (data.announce) announceLive(data.announce);
+}
 
-  var probe = document.createElement("canvas");
-  var hasGL = !!(window.WebGLRenderingContext && (probe.getContext("webgl") || probe.getContext("experimental-webgl")));
-  if (!hasGL) { fail("Sorry — this game needs WebGL, which is unavailable or disabled in this browser. Try enabling hardware acceleration or another browser."); return; }
+a11yEl.addEventListener("focusin", function(e){
+  const b = e.target;
+  if (b && b.dataset && b.dataset.code) reportFocus(+b.dataset.code, +(b.dataset.arg || 0));
+});
+a11yEl.addEventListener("focusout", function(e){
+  if (!a11yEl.contains(e.relatedTarget)) reportFocus(0, 0);
+});
+
+const params = new URLSearchParams(location.search);
+if (params.get("debug") === "1") {
+  window.__korona_debug = {
+    getState: function(){ return latestStateJson; },
+    shoot: function(angleDeg, power01){
+      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
+        window.wasm_exports.korona_debug_cmd(1, Number(angleDeg) || 0, Number(power01) || 0.5);
+      }
+    },
+    moveMolo: function(normX){
+      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
+        window.wasm_exports.korona_debug_cmd(2, Number(normX) || 0, 0);
+      }
+    },
+    skipTeikkaus: function(){
+      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
+        window.wasm_exports.korona_debug_cmd(3, 0, 0);
+      }
+    },
+    setSeed: function(seed){
+      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_seed === "function") {
+        window.wasm_exports.korona_debug_seed((Number(seed) >>> 0));
+      }
+    },
+    openRules: function(){
+      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
+        window.wasm_exports.korona_debug_cmd(5, 0, 0);
+      }
+    },
+    openSetup: function(){
+      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
+        window.wasm_exports.korona_debug_cmd(6, 0, 0);
+      }
+    },
+    resetTips: function(){
+      try { localStorage.removeItem("korona-tips-done"); } catch (e) {}
+      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
+        window.wasm_exports.korona_debug_cmd(7, 0, 0);
+      }
+    }
+  };
+}
+
+let failed = false, ready = false;
+function fail(text){
+  if (failed || ready) return;
+  failed = true;
+  msg.textContent = "";
+  errBox.style.display = "block";
+  errBox.textContent = "";
+  const p = document.createElement("div");
+  p.textContent = text;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn";
+  btn.textContent = "Reload";
+  btn.addEventListener("click", function(){ location.reload(); });
+  errBox.appendChild(p);
+  errBox.appendChild(btn);
+}
+window.addEventListener("error", function(e){ if (!ready) fail("The game failed to start: " + (e.message || "script error")); });
+window.addEventListener("unhandledrejection", function(e){ if (!ready) fail("The game failed to start: " + (e.reason && e.reason.message || e.reason)); });
+
+const probe = document.createElement("canvas");
+const hasGL = !!(window.WebGLRenderingContext && (probe.getContext("webgl") || probe.getContext("experimental-webgl")));
+if (!hasGL) {
+  fail("Sorry — this game needs WebGL, which is unavailable or disabled in this browser. Try enabling hardware acceleration or another browser.");
+} else {
   window.alert = function(t){ fail(String(t)); };
 
-  var realDpr = window.devicePixelRatio || 1;
+  const realDpr = window.devicePixelRatio || 1;
   try { Object.defineProperty(window, "devicePixelRatio", { get: function(){ return Math.min(realDpr, 2); } }); } catch (e) {}
 
-  var canvas = document.getElementById("glcanvas");
   canvas.addEventListener("pointerdown", function(){ canvas.focus(); });
-  wrapEl.addEventListener("keydown", function(e){ if (e.key === "Tab") e.stopPropagation(); }, true);
+
+  // Capture-phase key router: lets settings capture keys cleanly, blocks gameplay keys
+  // while modal is open/capturing, and maps configurable bindings into Korona WASM.
+  window.addEventListener("keydown", function(e){
+    if (settings.isCapturing()) return;
+    if (settings.isOpen()) {
+      if (!e.repeat && settings.matchesAction(e, "settings") && e.code !== "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        settings.close();
+        return;
+      }
+      if (e.target === canvas || (wrapEl.contains(e.target) && !a11yEl.contains(e.target))) {
+        e.stopPropagation();
+      }
+      return;
+    }
+    if (e.key === "Tab") {
+      e.stopPropagation();
+      return;
+    }
+    if (!e.repeat && settings.matchesAction(e, "settings")) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearHeldKeys();
+      settings.open();
+      return;
+    }
+    if (!e.repeat && settings.matchesAction(e, "mute")) {
+      e.preventDefault();
+      e.stopPropagation();
+      settings.setMuted(!settings.getAudio().muted);
+      return;
+    }
+    if (settings.matchesAction(e, "shoot")) {
+      if (a11yEl.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat && window.wasm_exports && typeof window.wasm_exports.korona_trigger_shoot === "function") {
+        window.wasm_exports.korona_trigger_shoot();
+      }
+      return;
+    }
+    if (isHeldAction(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      heldCodes.add(e.code);
+      pushInputBits();
+    }
+  }, true);
+
+  window.addEventListener("keyup", function(e){
+    if (settings.isCapturing()) return;
+    if (settings.isOpen()) {
+      if (e.target === canvas || (wrapEl.contains(e.target) && !a11yEl.contains(e.target))) {
+        e.stopPropagation();
+      }
+      return;
+    }
+    if (settings.matchesAction(e, "shoot")) {
+      if (a11yEl.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (heldCodes.has(e.code) || isHeldAction(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      heldCodes.delete(e.code);
+      pushInputBits();
+    }
+  }, true);
+
+  window.addEventListener("blur", clearHeldKeys);
+  window.addEventListener("pagehide", clearHeldKeys);
 
   function script(src){
     return new Promise(function(res, rej){
-      var s = document.createElement("script");
+      const s = document.createElement("script");
       s.src = src; s.onload = res; s.onerror = function(){ rej(new Error("could not load " + src)); };
       document.body.appendChild(s);
     });
@@ -298,9 +631,10 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
   function fetchWasm(url){
     return fetch(url).then(function(r){
       if (!r.ok) throw new Error("HTTP " + r.status + " for " + url);
-      var total = +r.headers.get("content-length") || 0;
+      const total = +r.headers.get("content-length") || 0;
       if (!r.body || !window.ReadableStream) return r.arrayBuffer();
-      var reader = r.body.getReader(), chunks = [], got = 0;
+      const reader = r.body.getReader(), chunks = [];
+      let got = 0;
       function pump(){
         return reader.read().then(function(x){
           if (x.done) return;
@@ -310,7 +644,8 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         });
       }
       return pump().then(function(){
-        var buf = new Uint8Array(got), o = 0;
+        const buf = new Uint8Array(got);
+        let o = 0;
         chunks.forEach(function(c){ buf.set(c, o); o += c.length; });
         return buf.buffer;
       });
@@ -318,8 +653,8 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
   }
 
   function koronaPlugin(){
-    function str(p, l){ return UTF8ToString(p, l); }
-    miniquad_add_plugin({
+    function str(p, l){ return window.UTF8ToString(p, l); }
+    window.miniquad_add_plugin({
       name: "korona",
       version: 1,
       register_plugin: function(io){
@@ -327,38 +662,46 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         io.env.korona_store_set = function(kp, kl, vp, vl){ try { localStorage.setItem(str(kp, kl), str(vp, vl)); } catch (e) {} };
         io.env.korona_store_remove = function(kp, kl){ try { localStorage.removeItem(str(kp, kl)); } catch (e) {} };
         io.env.korona_store_get = function(kp, kl, buf, len){
-          var v = null;
+          let v = null;
           try { v = localStorage.getItem(str(kp, kl)); } catch (e) {}
           if (v === null) return -1;
-          var bytes = new TextEncoder().encode(v);
-          var n = Math.min(bytes.length, len);
-          new Uint8Array(wasm_memory.buffer, buf, n).set(bytes.subarray(0, n));
+          const bytes = new TextEncoder().encode(v);
+          const n = Math.min(bytes.length, len);
+          new Uint8Array(window.wasm_memory.buffer, buf, n).set(bytes.subarray(0, n));
           return n;
         };
         io.env.korona_query_int = function(kp, kl){
-          var v = params.get(str(kp, kl));
+          const v = params.get(str(kp, kl));
           if (v === null) return -1;
-          var n = parseInt(v, 10);
+          const n = parseInt(v, 10);
           return isNaN(n) || n < 0 ? (v === "" ? 1 : -1) : n;
         };
         io.env.korona_query_str = function(kp, kl, buf, len){
-          var k = str(kp, kl);
+          const k = str(kp, kl);
           if (!params.has(k)) return -1;
-          var v = params.get(k) || "";
-          var bytes = new TextEncoder().encode(v);
-          var n = Math.min(bytes.length, len);
-          new Uint8Array(wasm_memory.buffer, buf, n).set(bytes.subarray(0, n));
+          const v = params.get(k) || "";
+          const bytes = new TextEncoder().encode(v);
+          const n = Math.min(bytes.length, len);
+          new Uint8Array(window.wasm_memory.buffer, buf, n).set(bytes.subarray(0, n));
           return n;
         };
         io.env.korona_sync = function(p, l){ korona_sync(str(p, l)); };
         io.env.korona_state = function(p, l){
           latestStateJson = str(p, l);
           a11yEl.dataset.state = latestStateJson;
+          if (settings.isOpen()) syncGameSlot();
         };
         io.env.korona_dark_mode = function(){ return isDark ? 1 : 0; };
         io.env.korona_reduced_motion = function(){ return isReducedMotion ? 1 : 0; };
+        io.env.korona_open_settings = function(){ clearHeldKeys(); settings.open("game"); };
+        io.env.korona_notify_muted = function(m){
+          const b = !!m;
+          if (settings.getAudio().muted !== b) settings.setMuted(b);
+        };
         io.env.korona_ready = function(){
           ready = true;
+          syncAudioToWasm(settings.getAudio());
+          syncThemeToWasm(settings.getDisplay().theme);
           loadEl.classList.add("done");
           loadEl.setAttribute("aria-hidden", "true");
           setTimeout(function(){ loadEl.style.display = "none"; }, 250);
@@ -374,13 +717,13 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
     Promise.all([fetchWasm("korona.wasm"), script("mq_js_bundle.js")]).then(function(res){
       msg.textContent = "Starting…";
       koronaPlugin();
-      var url = URL.createObjectURL(new Blob([res[0]], { type: "application/wasm" }));
-      load(url);
+      const url = URL.createObjectURL(new Blob([res[0]], { type: "application/wasm" }));
+      window.load(url);
       setTimeout(function(){ if (!ready) fail("The game is taking unusually long to start. Your browser may not support WebAssembly or WebGL."); }, 20000);
     }).catch(function(e){ fail("Could not load the game: " + e.message); });
   }
   requestAnimationFrame(function(){ setTimeout(start, 0); });
-})();
+}
 </script>
 </body>
 </html>
