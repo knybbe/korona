@@ -1,4 +1,4 @@
-//! Korona (v0.1.5 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.9 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
@@ -177,6 +177,7 @@ struct App {
     /// Screen point where the stick was grabbed; power is measured from here (v0.1.4).
     aim_grab: Vec2,
     shift_turn_repeat_t: f32,
+    prev_ext_bits: u32,
     strike_flash_t: f32,
     pending_ai: Option<PendingAi>,
     tips_done: bool,
@@ -219,6 +220,7 @@ impl App {
             keyboard_aim_clamped: false,
             aim_grab: Vec2::ZERO,
             shift_turn_repeat_t: 0.0,
+            prev_ext_bits: 0,
             strike_flash_t: 0.0,
             pending_ai: None,
             tips_done,
@@ -441,11 +443,14 @@ impl App {
             UiAction::ToggleMute => {
                 self.audio.muted = !self.audio.muted;
                 save_prefs(&self.draft_config, self.audio.muted);
+                platform::notify_muted(self.audio.muted);
             }
             UiAction::OpenSetup => {
                 self.draft_config = self.state.config.clone();
-                self.overlay = Overlay::Setup;
                 self.cancel_aim();
+                if !platform::open_settings() {
+                    self.overlay = Overlay::Setup;
+                }
             }
             UiAction::SkipTeikkaus => {
                 self.pending_ai = None;
@@ -550,6 +555,13 @@ impl App {
     }
 
     fn handle_keyboard(&mut self, dt: f32, reduced_motion: bool) {
+        let ext_bits = platform::input_bits();
+        let ext_press = ext_bits & !self.prev_ext_bits;
+        self.prev_ext_bits = ext_bits;
+        let ext_shoot = platform::take_shoot_trigger();
+        let shoot_pressed =
+            is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Enter) || ext_shoot;
+
         if is_key_pressed(KeyCode::M) {
             self.apply_action(UiAction::ToggleMute, reduced_motion);
         }
@@ -577,10 +589,16 @@ impl App {
         match self.overlay {
             Overlay::Rules => {
                 let speed = 260.0 * dt;
-                if is_key_down(KeyCode::Down) || is_key_down(KeyCode::S) {
+                if is_key_down(KeyCode::Down)
+                    || is_key_down(KeyCode::S)
+                    || (ext_bits & platform::INPUT_POWER_DOWN) != 0
+                {
                     self.ui.scroll_rules(speed);
                 }
-                if is_key_down(KeyCode::Up) || is_key_down(KeyCode::W) {
+                if is_key_down(KeyCode::Up)
+                    || is_key_down(KeyCode::W)
+                    || (ext_bits & platform::INPUT_POWER_UP) != 0
+                {
                     self.ui.scroll_rules(-speed);
                 }
                 if is_key_pressed(KeyCode::PageDown) {
@@ -591,26 +609,20 @@ impl App {
                 }
             }
             Overlay::Setup => {
-                if platform::focused().is_none()
-                    && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space))
-                {
+                if platform::focused().is_none() && shoot_pressed {
                     self.apply_action(UiAction::StartMatch, reduced_motion);
                 }
             }
             Overlay::None => {
                 if self.state.phase == MatchPhase::GameOver {
-                    if platform::focused().is_none()
-                        && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space))
-                    {
+                    if platform::focused().is_none() && shoot_pressed {
                         self.apply_action(UiAction::PlayAgain, reduced_motion);
                     }
                     return;
                 }
 
                 if self.state.has_active_banner() {
-                    if platform::focused().is_none()
-                        && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space))
-                    {
+                    if platform::focused().is_none() && shoot_pressed {
                         self.state.dismiss_banner();
                     }
                     return;
@@ -620,11 +632,12 @@ impl App {
                     return;
                 }
 
-                let shift_down =
-                    is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+                let shift_down = is_key_down(KeyCode::LeftShift)
+                    || is_key_down(KeyCode::RightShift)
+                    || (ext_bits & platform::INPUT_FINE_AIM) != 0;
                 let fine = if shift_down { 0.25 } else { 1.0 };
 
-                // Baseline molo slide: A / D or Left / Right
+                // Baseline molo slide: A / D or Left / Right (when not intercepted by settings JS)
                 let mut slide = 0.0_f32;
                 if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
                     slide -= 1.0;
@@ -641,13 +654,19 @@ impl App {
                     }
                 }
 
-                // Aim angle: Q / E or [ / ] (Shift = fine 0.25 deg steps)
-                let left_down = is_key_down(KeyCode::Q) || is_key_down(KeyCode::LeftBracket);
-                let right_down = is_key_down(KeyCode::E) || is_key_down(KeyCode::RightBracket);
-                let left_press =
-                    is_key_pressed(KeyCode::Q) || is_key_pressed(KeyCode::LeftBracket);
-                let right_press =
-                    is_key_pressed(KeyCode::E) || is_key_pressed(KeyCode::RightBracket);
+                // Aim angle: configurable aimLeft/aimRight or Q / E / [ / ] (Shift = fine 0.25 deg steps)
+                let left_down = is_key_down(KeyCode::Q)
+                    || is_key_down(KeyCode::LeftBracket)
+                    || (ext_bits & platform::INPUT_AIM_LEFT) != 0;
+                let right_down = is_key_down(KeyCode::E)
+                    || is_key_down(KeyCode::RightBracket)
+                    || (ext_bits & platform::INPUT_AIM_RIGHT) != 0;
+                let left_press = is_key_pressed(KeyCode::Q)
+                    || is_key_pressed(KeyCode::LeftBracket)
+                    || (ext_press & platform::INPUT_AIM_LEFT) != 0;
+                let right_press = is_key_pressed(KeyCode::E)
+                    || is_key_pressed(KeyCode::RightBracket)
+                    || (ext_press & platform::INPUT_AIM_RIGHT) != 0;
                 let mut turn = 0.0_f32;
                 if left_down {
                     turn -= 1.0;
@@ -681,12 +700,18 @@ impl App {
                     self.shift_turn_repeat_t = 0.0;
                 }
 
-                // Power: W / S or Up / Down
+                // Power: configurable powerUp/powerDown or W / S / Up / Down
                 let mut pow_delta = 0.0_f32;
-                if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
+                if is_key_down(KeyCode::W)
+                    || is_key_down(KeyCode::Up)
+                    || (ext_bits & platform::INPUT_POWER_UP) != 0
+                {
                     pow_delta += 1.0;
                 }
-                if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
+                if is_key_down(KeyCode::S)
+                    || is_key_down(KeyCode::Down)
+                    || (ext_bits & platform::INPUT_POWER_DOWN) != 0
+                {
                     pow_delta -= 1.0;
                 }
                 if pow_delta != 0.0 {
@@ -696,10 +721,8 @@ impl App {
                     self.on_human_stick_grabbed();
                 }
 
-                // Strike: Space or Enter (when no DOM a11y button is focused, avoiding double trigger)
-                if platform::focused().is_none()
-                    && (is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Enter))
-                {
+                // Strike: configurable shoot or Space / Enter (when no DOM a11y button is focused)
+                if platform::focused().is_none() && shoot_pressed {
                     self.fire_shot(self.state.aim_angle_deg, self.state.aim_power);
                 }
             }
@@ -1041,14 +1064,29 @@ impl App {
             human_aiming, debug_power, self.state.aim_angle_deg
         ));
         s.push_str(&format!(
-            ",\"debt\":[{},{},{},{}],\"mummoCount\":{},\"muted\":{},\"darkMode\":{}",
+            ",\"debt\":[{},{},{},{}],\"mummoCount\":{},\"muted\":{},\"volume\":{:.2},\"darkMode\":{}",
             self.state.debt[0],
             self.state.debt[1],
             self.state.debt[2],
             self.state.debt[3],
             self.state.mummos.len(),
             self.audio.muted,
+            self.audio.volume,
             dark_mode
+        ));
+        s.push_str(",\"draft\":{\"mode\":");
+        push_json_str(&mut s, self.draft_config.mode.id_str());
+        s.push_str(",\"physics\":");
+        push_json_str(&mut s, self.draft_config.physics_preset.id_str());
+        s.push_str(",\"ai\":");
+        push_json_str(&mut s, self.draft_config.ai_difficulty.label());
+        s.push_str(&format!(
+            ",\"rotate\":{},\"seats\":[{},{},{},{}]}}",
+            self.draft_config.rotate_to_shooter,
+            self.draft_config.seat_human[0],
+            self.draft_config.seat_human[1],
+            self.draft_config.seat_human[2],
+            self.draft_config.seat_human[3]
         ));
         if let Some(w) = self.state.winner_side {
             s.push_str(&format!(",\"winnerSide\":{w}"));
@@ -1170,7 +1208,12 @@ async fn main() {
         let dark_mode = platform::dark_mode();
         let reduced_motion = platform::reduced_motion();
 
-        // 1. Drain accessibility DOM actions & `?debug=1` commands.
+        // 1. Drain accessibility DOM actions, audio updates, & `?debug=1` commands.
+        if let Some((muted, volume)) = platform::take_audio_update() {
+            app.audio.muted = muted;
+            app.audio.set_volume(volume);
+            save_prefs(&app.draft_config, app.audio.muted);
+        }
         for (code, arg) in platform::take_actions() {
             if let Some(act) = UiAction::from_code(code, arg) {
                 app.apply_action(act, reduced_motion);

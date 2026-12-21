@@ -13,14 +13,47 @@ pub enum DebugCmd {
     ResetTips,
 }
 
+pub const INPUT_AIM_LEFT: u32 = 1 << 0;
+pub const INPUT_AIM_RIGHT: u32 = 1 << 1;
+pub const INPUT_POWER_UP: u32 = 1 << 2;
+pub const INPUT_POWER_DOWN: u32 = 1 << 3;
+pub const INPUT_FINE_AIM: u32 = 1 << 4;
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use super::DebugCmd;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
     use std::sync::Mutex;
 
     static PENDING_ACTIONS: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
     static PENDING_DEBUG: Mutex<Vec<DebugCmd>> = Mutex::new(Vec::new());
+    static PENDING_AUDIO: Mutex<Option<(bool, f32)>> = Mutex::new(None);
     static FOCUS: Mutex<(i32, i32)> = Mutex::new((0, 0));
+    static INPUT_BITS: AtomicU32 = AtomicU32::new(0);
+    static SHOOT_PENDING: AtomicBool = AtomicBool::new(false);
+    static THEME_OVERRIDE: AtomicI32 = AtomicI32::new(0);
+
+    #[no_mangle]
+    pub extern "C" fn korona_set_input_bits(bits: u32) {
+        INPUT_BITS.store(bits, Ordering::Relaxed);
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_trigger_shoot() {
+        SHOOT_PENDING.store(true, Ordering::Relaxed);
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_set_audio(muted: i32, volume: f32) {
+        if let Ok(mut a) = PENDING_AUDIO.lock() {
+            *a = Some((muted != 0, volume.clamp(0.0, 1.0)));
+        }
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_set_theme(mode: i32) {
+        THEME_OVERRIDE.store(mode, Ordering::Relaxed);
+    }
 
     #[no_mangle]
     pub extern "C" fn korona_action(code: i32, arg: i32) {
@@ -88,6 +121,18 @@ mod imp {
             .unwrap_or_default()
     }
 
+    pub fn take_audio_update() -> Option<(bool, f32)> {
+        PENDING_AUDIO.lock().ok().and_then(|mut a| a.take())
+    }
+
+    pub fn input_bits() -> u32 {
+        INPUT_BITS.load(Ordering::Relaxed)
+    }
+
+    pub fn take_shoot_trigger() -> bool {
+        SHOOT_PENDING.swap(false, Ordering::Relaxed)
+    }
+
     #[link(wasm_import_module = "env")]
     extern "C" {
         fn korona_log(ptr: *const u8, len: u32);
@@ -103,6 +148,8 @@ mod imp {
         fn korona_state(ptr: *const u8, len: u32);
         fn korona_dark_mode() -> i32;
         fn korona_reduced_motion() -> i32;
+        fn korona_open_settings();
+        fn korona_notify_muted(muted: i32);
     }
 
     #[allow(dead_code)]
@@ -179,7 +226,20 @@ mod imp {
     }
 
     pub fn dark_mode() -> bool {
-        unsafe { korona_dark_mode() != 0 }
+        match THEME_OVERRIDE.load(Ordering::Relaxed) {
+            1 => false,
+            2 => true,
+            _ => unsafe { korona_dark_mode() != 0 },
+        }
+    }
+
+    pub fn open_settings() -> bool {
+        unsafe { korona_open_settings() };
+        true
+    }
+
+    pub fn notify_muted(muted: bool) {
+        unsafe { korona_notify_muted(if muted { 1 } else { 0 }) };
     }
 
     pub fn reduced_motion() -> bool {
@@ -249,14 +309,28 @@ mod imp {
     pub fn dark_mode() -> bool {
         false
     }
+    pub fn open_settings() -> bool {
+        false
+    }
+    pub fn notify_muted(_muted: bool) {}
+    pub fn take_audio_update() -> Option<(bool, f32)> {
+        None
+    }
+    pub fn input_bits() -> u32 {
+        0
+    }
+    pub fn take_shoot_trigger() -> bool {
+        false
+    }
     pub fn reduced_motion() -> bool {
         false
     }
 }
 
 pub use imp::{
-    dark_mode, focused, publish_state, query_int, ready, reduced_motion, store_get, store_remove,
-    store_set, sync, take_actions, take_debug_cmds,
+    dark_mode, focused, input_bits, notify_muted, open_settings, publish_state, query_int, ready,
+    reduced_motion, store_get, store_remove, store_set, sync, take_actions, take_audio_update,
+    take_debug_cmds, take_shoot_trigger,
 };
 
 pub fn push_json_str(out: &mut String, s: &str) {

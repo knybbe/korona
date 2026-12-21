@@ -1,0 +1,841 @@
+/* Newborg Game UI — Shared Settings Component (v0.1.0)
+ * Yearly Labs "Oceanic Blue" theme · Light & Dark · Phone-first bottom sheet
+ */
+
+:root {
+  color-scheme: light dark;
+}
+
+.ngl-settings-dialog {
+  /* Light theme defaults — Yearly Labs Oceanic Blue */
+  --ngl-bg: #ffffff;
+  --ngl-surface: #f2f7fc;
+  --ngl-surface-hover: #e5eff9;
+  --ngl-surface-active: #d9eaf8;
+  --ngl-border: #c8daec;
+  --ngl-border-strong: #9ab9d8;
+  --ngl-text: #0f2137;
+  --ngl-text-muted: #4b6582;
+  --ngl-accent: #0b6fb8;
+  --ngl-accent-hover: #085a96;
+  --ngl-accent-soft: #e0f0fc;
+  --ngl-accent-ink: #ffffff;
+  --ngl-focus: #0284c7;
+  --ngl-backdrop: rgba(9, 25, 44, 0.52);
+  --ngl-shadow: 0 24px 64px rgba(8, 28, 52, 0.24), 0 4px 16px rgba(8, 28, 52, 0.12);
+  --ngl-key-bg: #ffffff;
+  --ngl-key-border: #b6cde3;
+  --ngl-key-lip: #8faec9;
+  --ngl-notice-bg: #fff6e5;
+  --ngl-notice-border: #eab308;
+  --ngl-notice-text: #78350f;
+  --ngl-switch-track: #b4c8dc;
+  --ngl-switch-thumb: #ffffff;
+  --ngl-slider-track: #cbdceb;
+  --ngl-radius-sheet: 20px;
+  --ngl-radius-card: 14px;
+  --ngl-radius-control: 10px;
+  --ngl-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --ngl-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  box-sizing: border-box;
+  border: 1px solid var(--ngl-border);
+  padding: 0;
+  margin: auto 0 0 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: 88dvh;
+  border-radius: var(--ngl-radius-sheet) var(--ngl-radius-sheet) 0 0;
+  background: var(--ngl-bg);
+  color: var(--ngl-text);
+  font-family: var(--ngl-font);
+  font-size: 15px;
+  line-height: 1.45;
+  box-shadow: var(--ngl-shadow);
+  overflow: hidden;
+}
+
+.ngl-settings-dialog *,
+.ngl-settings-dialog *::before,
+.ngl-settings-dialog *::after {
+  box-sizing: border-box;
+}
+
+/* Dark mode via system preference when light is not explicitly forced */
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not([data-theme="light"]) .ngl-settings-dialog {
+    --ngl-bg: #0f1e33;
+    --ngl-surface: #152842;
+    --ngl-surface-hover: #1c3454;
+    --ngl-surface-active: #234167;
+    --ngl-border: #26405f;
+    --ngl-border-strong: #395c84;
+    --ngl-text: #eef5fc;
+    --ngl-text-muted: #9ab3cc;
+    --ngl-accent: #38bdf8;
+    --ngl-accent-hover: #7dd3fc;
+    --ngl-accent-soft: rgba(56, 189, 248, 0.16);
+    --ngl-accent-ink: #07192c;
+    --ngl-focus: #38bdf8;
+    --ngl-backdrop: rgba(3, 10, 20, 0.72);
+    --ngl-shadow: 0 28px 72px rgba(0, 0, 0, 0.56), 0 6px 20px rgba(0, 0, 0, 0.36);
+    --ngl-key-bg: #182f4d;
+    --ngl-key-border: #33547a;
+    --ngl-key-lip: #0b1626;
+    --ngl-notice-bg: rgba(245, 158, 11, 0.14);
+    --ngl-notice-border: rgba(251, 191, 36, 0.55);
+    --ngl-notice-text: #fde68a;
+    --ngl-switch-track: #304b6c;
+    --ngl-switch-thumb: #f8fbff;
+    --ngl-slider-track: #2b4668;
+  }
+}
+
+/* Explicit dark mode via html.dark or [data-theme="dark"] */
+html.dark .ngl-settings-dialog,
+[data-theme="dark"] .ngl-settings-dialog {
+  color-scheme: dark;
+  --ngl-bg: #0f1e33;
+  --ngl-surface: #152842;
+  --ngl-surface-hover: #1c3454;
+  --ngl-surface-active: #234167;
+  --ngl-border: #26405f;
+  --ngl-border-strong: #395c84;
+  --ngl-text: #eef5fc;
+  --ngl-text-muted: #9ab3cc;
+  --ngl-accent: #38bdf8;
+  --ngl-accent-hover: #7dd3fc;
+  --ngl-accent-soft: rgba(56, 189, 248, 0.16);
+  --ngl-accent-ink: #07192c;
+  --ngl-focus: #38bdf8;
+  --ngl-backdrop: rgba(3, 10, 20, 0.72);
+  --ngl-shadow: 0 28px 72px rgba(0, 0, 0, 0.56), 0 6px 20px rgba(0, 0, 0, 0.36);
+  --ngl-key-bg: #182f4d;
+  --ngl-key-border: #33547a;
+  --ngl-key-lip: #0b1626;
+  --ngl-notice-bg: rgba(245, 158, 11, 0.14);
+  --ngl-notice-border: rgba(251, 191, 36, 0.55);
+  --ngl-notice-text: #fde68a;
+  --ngl-switch-track: #304b6c;
+  --ngl-switch-thumb: #f8fbff;
+  --ngl-slider-track: #2b4668;
+}
+
+/* Explicit light mode override */
+html.light .ngl-settings-dialog,
+[data-theme="light"] .ngl-settings-dialog {
+  color-scheme: light;
+}
+
+/* Keep display scoped to [open] so closed dialog stays hidden */
+.ngl-settings-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Modern modal scroll containment */
+.ngl-settings-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.ngl-settings-dialog::backdrop {
+  background: var(--ngl-backdrop);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Desktop centered modal */
+@media (min-width: 640px) {
+  .ngl-settings-dialog {
+    margin: auto;
+    width: min(560px, calc(100vw - 32px));
+    max-width: 560px;
+    max-height: min(760px, calc(100dvh - 48px));
+    border-radius: 18px;
+  }
+
+  .ngl-grab-handle {
+    display: none;
+  }
+}
+
+.ngl-settings-sheet {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  max-height: inherit;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.ngl-grab-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ngl-border-strong);
+  margin: 10px auto 2px;
+  flex: none;
+  opacity: 0.7;
+}
+
+/* Header */
+.ngl-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  flex: none;
+  min-width: 0;
+}
+
+.ngl-settings-heading {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ngl-settings-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ngl-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ngl-settings-subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ngl-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ngl-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--ngl-border);
+  border-radius: 12px;
+  background: var(--ngl-surface);
+  color: var(--ngl-text);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ngl-close-btn:hover {
+  background: var(--ngl-surface-hover);
+  border-color: var(--ngl-border-strong);
+}
+
+.ngl-close-btn:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: 2px;
+}
+
+/* Tablist — single scrollable row, shape underline indicator */
+.ngl-tablist {
+  display: flex;
+  flex: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--ngl-border);
+  padding: 0 8px;
+  gap: 2px;
+  background: var(--ngl-bg);
+}
+
+.ngl-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.ngl-tab {
+  position: relative;
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ngl-text-muted);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.ngl-tab:hover {
+  color: var(--ngl-text);
+  background: var(--ngl-surface);
+}
+
+.ngl-tab[aria-selected="true"] {
+  color: var(--ngl-accent);
+}
+
+.ngl-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 8px 0;
+  border-block-end: 3px solid var(--ngl-accent);
+  border-radius: 3px 3px 0 0;
+}
+
+.ngl-tab:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: -3px;
+  border-radius: 8px;
+}
+
+/* Scrollable content body */
+.ngl-settings-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--ngl-bg);
+}
+
+.ngl-tabpanel[hidden] {
+  display: none;
+}
+
+.ngl-tabpanel:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: -2px;
+}
+
+.ngl-tabpanel-inner {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* Shared cards / groups */
+.ngl-group {
+  background: var(--ngl-surface);
+  border: 1px solid var(--ngl-border);
+  border-radius: var(--ngl-radius-card);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ngl-section-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ngl-text-muted);
+}
+
+/* Conflict / status banner */
+.ngl-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--ngl-radius-control);
+  border: 1px solid var(--ngl-notice-border);
+  background: var(--ngl-notice-bg);
+  color: var(--ngl-notice-text);
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.ngl-notice[hidden] {
+  display: none;
+}
+
+/* Controls tab action rows */
+.ngl-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ngl-action-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--ngl-surface);
+  border: 1px solid var(--ngl-border);
+  border-radius: var(--ngl-radius-card);
+  min-width: 0;
+}
+
+.ngl-action-info {
+  min-width: 0;
+}
+
+.ngl-action-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ngl-text);
+}
+
+.ngl-action-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ngl-text-muted);
+}
+
+.ngl-slots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+@media (min-width: 520px) {
+  .ngl-action-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .ngl-action-info {
+    flex: 1 1 auto;
+  }
+
+  .ngl-slots {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 210px;
+    max-width: 260px;
+  }
+}
+
+/* Keycap buttons */
+.ngl-keycap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: var(--ngl-radius-control);
+  border: 1px solid var(--ngl-key-border);
+  border-bottom-width: 3px;
+  border-bottom-color: var(--ngl-key-lip);
+  background: var(--ngl-key-bg);
+  color: var(--ngl-text);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 80ms ease;
+}
+
+.ngl-keycap:hover {
+  border-color: var(--ngl-accent);
+  background: var(--ngl-accent-soft);
+}
+
+.ngl-keycap:active {
+  transform: translateY(1px);
+  border-bottom-width: 2px;
+}
+
+.ngl-keycap:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: 2px;
+}
+
+.ngl-keycap-slot {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ngl-text-muted);
+  line-height: 1.1;
+}
+
+.ngl-keycap-value {
+  font-family: var(--ngl-mono);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ngl-keycap.is-empty {
+  border-style: dashed;
+  border-bottom-width: 1px;
+  background: transparent;
+  color: var(--ngl-text-muted);
+}
+
+.ngl-keycap.is-capturing {
+  border-color: var(--ngl-accent);
+  border-bottom-color: var(--ngl-accent);
+  background: var(--ngl-accent-soft);
+  color: var(--ngl-accent);
+  box-shadow: 0 0 0 3px var(--ngl-accent-soft);
+  animation: ngl-pulse 1.15s ease-in-out infinite;
+}
+
+.ngl-keycap.is-capturing .ngl-keycap-slot {
+  color: var(--ngl-accent);
+}
+
+@keyframes ngl-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px var(--ngl-accent-soft);
+  }
+  50% {
+    box-shadow: 0 0 0 5px var(--ngl-accent-soft);
+  }
+}
+
+.ngl-section-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+/* Buttons */
+.ngl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--ngl-radius-control);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ngl-btn-secondary {
+  background: var(--ngl-surface);
+  border: 1px solid var(--ngl-border-strong);
+  color: var(--ngl-text);
+}
+
+.ngl-btn-secondary:hover {
+  background: var(--ngl-surface-hover);
+  border-color: var(--ngl-accent);
+}
+
+.ngl-btn-primary {
+  background: var(--ngl-accent);
+  border: 1px solid var(--ngl-accent);
+  color: var(--ngl-accent-ink);
+}
+
+.ngl-btn-primary:hover {
+  background: var(--ngl-accent-hover);
+}
+
+.ngl-btn:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: 2px;
+}
+
+/* Setting rows (Audio & Display) */
+.ngl-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ngl-setting-row + .ngl-setting-row {
+  padding-top: 12px;
+  border-top: 1px solid var(--ngl-border);
+}
+
+.ngl-setting-row-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.ngl-setting-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.ngl-setting-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ngl-text);
+}
+
+.ngl-setting-desc {
+  font-size: 12px;
+  color: var(--ngl-text-muted);
+  margin: 0;
+}
+
+/* Accessible toggle switch (styled checkbox with native switch semantics) */
+.ngl-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 32px;
+  margin: 6px 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ngl-switch-track);
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.ngl-switch::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--ngl-switch-thumb);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: transform 160ms ease;
+}
+
+.ngl-switch:checked {
+  background: var(--ngl-accent);
+}
+
+.ngl-switch:checked::before {
+  transform: translateX(20px);
+}
+
+.ngl-switch:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: 3px;
+}
+
+/* Volume slider */
+.ngl-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ngl-volume-value {
+  font-family: var(--ngl-mono);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ngl-accent);
+}
+
+.ngl-volume-value.is-muted {
+  color: var(--ngl-text-muted);
+}
+
+.ngl-slider {
+  --ngl-track-h: 8px;
+  --ngl-thumb-d: 24px;
+  --control-value: 80;
+  --attr-min: 0;
+  --attr-max: 100;
+  --ngl-progress: calc(
+    (var(--control-value) - var(--attr-min)) /
+    (var(--attr-max) - var(--attr-min)) * 100%
+  );
+
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ngl-slider:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* WebKit/Blink track and thumb */
+.ngl-slider::-webkit-slider-runnable-track {
+  height: var(--ngl-track-h);
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--ngl-accent) var(--ngl-progress),
+    var(--ngl-slider-track) var(--ngl-progress)
+  );
+}
+
+.ngl-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--ngl-thumb-d);
+  height: var(--ngl-thumb-d);
+  margin-top: calc((var(--ngl-track-h) - var(--ngl-thumb-d)) / 2);
+  border: 2px solid var(--ngl-bg);
+  border-radius: 50%;
+  background: var(--ngl-accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
+/* Firefox track, progress, and thumb */
+.ngl-slider::-moz-range-track {
+  height: var(--ngl-track-h);
+  border: 0;
+  border-radius: 999px;
+  background: var(--ngl-slider-track);
+}
+
+.ngl-slider::-moz-range-progress {
+  height: var(--ngl-track-h);
+  border-radius: 999px;
+  background: var(--ngl-accent);
+}
+
+.ngl-slider::-moz-range-thumb {
+  width: var(--ngl-thumb-d);
+  height: var(--ngl-thumb-d);
+  border: 2px solid var(--ngl-bg);
+  border-radius: 50%;
+  background: var(--ngl-accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
+.ngl-slider:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.ngl-slider-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ngl-text-muted);
+}
+
+/* Segmented theme selector */
+.ngl-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--ngl-bg);
+  border: 1px solid var(--ngl-border);
+}
+
+.ngl-segment-btn {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ngl-text-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ngl-segment-btn:hover {
+  color: var(--ngl-text);
+  background: var(--ngl-surface);
+}
+
+.ngl-segment-btn.is-active,
+.ngl-segment-btn[aria-pressed="true"] {
+  background: var(--ngl-accent);
+  color: var(--ngl-accent-ink);
+  border-color: var(--ngl-accent);
+}
+
+.ngl-segment-btn:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: 2px;
+}
+
+.ngl-theme-hint {
+  margin-top: -4px;
+}
+
+/* Select dropdown */
+.ngl-select {
+  flex: 0 0 auto;
+  max-width: 52%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--ngl-border-strong);
+  border-radius: var(--ngl-radius-control);
+  background: var(--ngl-bg);
+  color: var(--ngl-text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ngl-select:focus-visible {
+  outline: 2px solid var(--ngl-focus);
+  outline-offset: 2px;
+}
+
+/* Game slot container */
+.ngl-game-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .ngl-close-btn,
+  .ngl-tab,
+  .ngl-keycap,
+  .ngl-btn,
+  .ngl-switch,
+  .ngl-switch::before,
+  .ngl-segment-btn {
+    transition: none;
+  }
+
+  .ngl-keycap.is-capturing {
+    animation: none;
+  }
+}

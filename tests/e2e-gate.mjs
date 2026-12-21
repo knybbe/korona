@@ -4,16 +4,32 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const pwPkg = fs.existsSync("/workspace/saaristo/tests/e2e/package.json")
-  ? "/workspace/saaristo/tests/e2e/package.json"
-  : path.resolve(__dirname, "../../saaristo/tests/e2e/package.json");
-const { chromium } = createRequire(pwPkg)("playwright");
+function loadPlaywright() {
+  const candidates = [
+    process.env.PW_PACKAGE,
+    "/workspace/saaristo/tests/e2e/package.json",
+    path.resolve(__dirname, "../../saaristo/tests/e2e/package.json"),
+    "/Users/kny/pettu-lighthouse-011/tests/e2e/package.json",
+    path.resolve(__dirname, "../package.json"),
+  ].filter(Boolean);
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) {
+      try {
+        return createRequire(cand)("playwright");
+      } catch (_) {}
+    }
+  }
+  return createRequire(import.meta.url)("playwright");
+}
+const { chromium } = loadPlaywright();
 
 const SITE_DIR = process.env.SITE_DIR || (fs.existsSync("/workspace/korona/site") ? "/workspace/korona/site" : path.resolve(__dirname, "../site"));
-const OUT_DIR = process.env.OUT_DIR || "/workspace/korona/shots-012";
+const OUT_DIR = process.env.OUT_DIR || path.resolve(__dirname, "../shots-019");
+const SETTINGS_SHOTS_DIR = path.resolve(__dirname, "screenshots");
 const LIVE_URL = process.env.LIVE_URL || "";
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
+fs.mkdirSync(SETTINGS_SHOTS_DIR, { recursive: true });
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -109,10 +125,12 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.8")) {
+        if (!badgeText || !badgeText.includes("v0.1.9")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+        if (overflow) errors.push("Horizontal overflow detected on " + vp.name + "-" + theme);
 
         const prefix = `${vp.name}-${theme}`;
         const stSetup = await getState(page);
@@ -318,7 +336,7 @@ async function clickA11y(page, labelRegex) {
           }
         }
 
-        // Desktop debug flow + Rules overlay checks on phone412 & desktop
+        // Desktop debug flow + Keyboard controls + Settings & Rules overlay checks on phone412 & desktop
         if (vp.name === "phone412" || vp.name === "desktop") {
           if (vp.name === "desktop") {
             await page.evaluate(() => {
@@ -326,14 +344,93 @@ async function clickA11y(page, labelRegex) {
               window.__korona_debug.moveMolo(0.18);
             });
             await page.waitForTimeout(200);
-            await page.evaluate(() => window.__korona_debug.shoot(3.0, 0.85));
+
+            // Keyboard aim/power/shoot check via configurable bindings
+            const kbBefore = await getState(page);
+            await page.locator("#glcanvas").focus();
+            await page.keyboard.down("ArrowRight");
+            await page.waitForTimeout(260);
+            await page.keyboard.up("ArrowRight");
+            await page.keyboard.down("ArrowUp");
+            await page.waitForTimeout(220);
+            await page.keyboard.up("ArrowUp");
+            await page.waitForTimeout(120);
+            const kbAim = await getState(page);
+            if (!(kbAim.aiming && kbAim.aimAngleDeg > kbBefore.aimAngleDeg + 0.5)) {
+              shotWorked = false;
+              errors.push("Keyboard aimRight did not aim right: " + JSON.stringify({ before: kbBefore.aimAngleDeg, after: kbAim.aimAngleDeg, aiming: kbAim.aiming }));
+            }
+            if (!(kbAim.aimPower >= kbBefore.aimPower)) {
+              shotWorked = false;
+              errors.push("Keyboard powerUp decreased power: " + JSON.stringify({ before: kbBefore.aimPower, after: kbAim.aimPower }));
+            }
+            await page.keyboard.press("Space");
             await page.waitForTimeout(2400);
             const stAfter = await getState(page);
-            if (!(stAfter.shotCount >= 1)) {
+            if (!(stAfter.shotCount >= kbBefore.shotCount + 1)) {
               shotWorked = false;
-              errors.push("Shot did not advance state: " + JSON.stringify(stAfter));
+              errors.push("Keyboard shoot did not advance shotCount: " + JSON.stringify({ before: kbBefore.shotCount, after: stAfter.shotCount }));
             }
             await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-aftershot.png`) });
+          }
+
+          // Settings modal checks: Escape opens modal, Controls tab screenshots, rebind persists, Reset Defaults restores
+          await page.keyboard.press("Escape");
+          const dialog = page.locator("dialog.ngl-settings-dialog");
+          await dialog.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+          const isDialogOpen = await dialog.evaluate((el) => Boolean(el && el.open)).catch(() => false);
+          if (!isDialogOpen) {
+            errors.push("Escape did not open Settings modal");
+          } else {
+            const controlsTab = dialog.locator('button[role="tab"]', { hasText: "Controls" });
+            await controlsTab.click();
+            await page.waitForTimeout(200);
+            const dlgOverflow = await dialog.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+            if (dlgOverflow) errors.push("Horizontal overflow inside Settings modal on " + prefix);
+
+            const shotName = vp.name === "phone412"
+              ? `settings-phone-${theme}.png`
+              : `settings-desktop-${theme}.png`;
+            await page.screenshot({ path: path.join(SETTINGS_SHOTS_DIR, shotName) });
+
+            // Rebind Shoot Primary to KeyJ, confirm blocked from shooting, reload persistence, then Reset Defaults
+            if (vp.name === "desktop" && theme === "light") {
+              const stBeforeRebind = await getState(page);
+              const shootPrimary = dialog.locator(".ngl-action-row", { hasText: "Shoot" }).locator("button.ngl-keycap").first();
+              await shootPrimary.click();
+              await page.waitForTimeout(80);
+              await page.keyboard.press("KeyJ");
+              await page.waitForTimeout(120);
+              const boundText = (await shootPrimary.locator(".ngl-keycap-value").textContent() || "").trim();
+              if (boundText !== "J") errors.push("Rebinding Shoot Primary to KeyJ failed, got: " + boundText);
+              const stAfterRebind = await getState(page);
+              if (stAfterRebind.shotCount !== stBeforeRebind.shotCount) {
+                errors.push("Key pressed while capturing triggered a shot");
+              }
+
+              await page.reload({ waitUntil: "domcontentloaded" });
+              await waitReady(page);
+              await page.keyboard.press("Escape");
+              await dialog.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+              await dialog.locator('button[role="tab"]', { hasText: "Controls" }).click();
+              await page.waitForTimeout(120);
+              const persistedText = (await dialog.locator(".ngl-action-row", { hasText: "Shoot" }).locator("button.ngl-keycap .ngl-keycap-value").first().textContent() || "").trim();
+              if (persistedText !== "J") {
+                errors.push("Rebound key did not persist across reload, got: " + persistedText);
+              }
+
+              await dialog.getByRole("button", { name: "Reset Defaults" }).click();
+              await page.waitForTimeout(120);
+              const resetText = (await dialog.locator(".ngl-action-row", { hasText: "Shoot" }).locator("button.ngl-keycap .ngl-keycap-value").first().textContent() || "").trim();
+              if (resetText !== "Space") {
+                errors.push("Reset Defaults did not restore Shoot Primary to Space, got: " + resetText);
+              }
+            }
+
+            await page.keyboard.press("Escape");
+            await page.waitForTimeout(150);
+            const stillOpen = await dialog.evaluate((el) => Boolean(el && el.open)).catch(() => false);
+            if (stillOpen) errors.push("Second Escape did not close Settings modal");
           }
 
           // Open Rules and verify Show tips button + Close/Got it button

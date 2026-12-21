@@ -10,6 +10,7 @@ const SAMPLE_RATE: u32 = 22_050;
 
 pub struct AudioSystem {
     pub muted: bool,
+    pub volume: f32,
     #[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
     sounds: Option<LoadedSounds>,
     load_attempted: bool,
@@ -29,12 +30,18 @@ impl AudioSystem {
     pub fn new(muted: bool) -> Self {
         Self {
             muted,
+            volume: 0.8,
             #[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
             sounds: None,
             load_attempted: false,
             clack_cooldown: 0.0,
             rail_cooldown: 0.0,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_volume(&mut self, vol01: f32) {
+        self.volume = vol01.clamp(0.0, 1.0);
     }
 
     pub async fn ensure_loaded(&mut self) {
@@ -99,13 +106,17 @@ impl AudioSystem {
 
     #[allow(unused_variables)]
     fn play_ref(&self, pick: impl FnOnce(&LoadedSounds) -> &Sound, volume: f32) {
+        let scaled = (volume * self.volume).clamp(0.0, 1.0);
+        if scaled <= 0.001 {
+            return;
+        }
         #[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
         if let Some(ref bank) = self.sounds {
             play_sound(
                 pick(bank),
                 PlaySoundParams {
                     looped: false,
-                    volume,
+                    volume: scaled,
                 },
             );
         }

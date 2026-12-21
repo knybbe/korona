@@ -18,7 +18,7 @@ if command -v wasm-opt >/dev/null 2>&1; then
 else
   cp "$WASM" site/korona.wasm
 fi
-cp web/mq_js_bundle.js site/
+cp web/mq_js_bundle.js web/newborg-settings.js web/newborg-settings.css site/
 sed -e "s/__VERSION__/$VERSION/g" -e "s/__SHA__/$SHA/g" web/index.html > site/index.html
 touch site/.nojekyll
 
