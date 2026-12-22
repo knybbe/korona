@@ -129,7 +129,7 @@ const results = [];
     try {
       await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
       const badge = await page.locator(".badge").textContent().catch(() => "");
-      if (!badge.includes("v0.1.11")) errors.push("badge " + badge);
+      if (!badge.includes("v0.1.12")) errors.push("badge " + badge);
       await waitReady(page);
       await clickA11y(page, /Play Korona/i);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
@@ -157,6 +157,35 @@ const results = [];
       await page.waitForTimeout(100);
       const b2 = await getState(page);
       if (!(b2.aiming && b2.aimPower > 0.5 && !/cancel/i.test(b2.status))) errors.push("side drift warned " + JSON.stringify([b2.aimPower, b2.status]));
+      // (2b) Cancel button after steep side aim -> stick straight (0 deg)
+      await shot("2b-side-before-cancel");
+      let st;
+      const sa = await getState(page);
+      await page.evaluate(() => { const b = Array.from(document.querySelectorAll("#a11y-controls button")).find(x => /Cancel shot/.test(x.textContent)); if (b) b.click(); else throw new Error("no cancel btn"); });
+      await page.waitForTimeout(120);
+      st = await getState(page);
+      await shot("2c-after-cancel-button");
+      if (Math.abs(sa.aimAngleDeg) < 30 || st.aimAngleDeg !== 0 || st.aiming) errors.push("cancel btn reset " + JSON.stringify([sa.aimAngleDeg, st.aimAngleDeg, st.aiming]));
+      await touch(page, "end", sideX, gy + 4, um);
+      await page.waitForTimeout(120);
+      if ((await getState(page)).shotCount !== s0.shotCount) errors.push("cancel btn then release fired");
+      // Esc after steep side aim
+      await touch(page, "start", gx, gy, um);
+      await touch(page, "move", sideX, gy + 4, um);
+      await page.waitForTimeout(80);
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+      st = await getState(page);
+      if (st.aimAngleDeg !== 0) errors.push("esc reset " + st.aimAngleDeg);
+      await touch(page, "end", sideX, gy + 4, um);
+      await page.waitForTimeout(100);
+      // close settings modal if Esc opened it
+      if (await page.evaluate(() => { const d = document.querySelector("dialog.ngl-settings-dialog"); return !!(d && d.open); })) { await page.keyboard.press("Escape"); await page.waitForTimeout(150); }
+      if ((await getState(page)).shotCount !== s0.shotCount) errors.push("esc then release fired");
+      // re-grab steep side for the push-up path
+      await touch(page, "start", gx, gy, um);
+      await touch(page, "move", sideX, gy + 4, um);
+      await page.waitForTimeout(80);
       // (3) push up into warn zone
       await touch(page, "move", gx, gy - span * 0.6, um);
       await page.waitForTimeout(100);
@@ -172,7 +201,7 @@ const results = [];
       await page.waitForTimeout(150);
       const e = await getState(page);
       await shot("4-reset-place-molo");
-      if (d.aiming || d.status !== "Your turn: place the molo") errors.push("reset " + JSON.stringify([d.aiming, d.status]));
+      if (d.aiming || d.status !== "Your turn: place the molo" || d.aimAngleDeg !== 0) errors.push("reset " + JSON.stringify([d.aiming, d.status, d.aimAngleDeg]));
       if (e.shotCount !== s0.shotCount || e.moloNormX !== s0.moloNormX) errors.push("gesture leaked " + JSON.stringify([e.shotCount, e.moloNormX]));
       // next touch drags the molo
       await touch(page, "start", mx, my, um);
@@ -184,12 +213,14 @@ const results = [];
       // warn-zone release does not fire
       const g2y = f.moloScreen[1] + 30, g2x = f.moloScreen[0];
       await touch(page, "start", g2x, g2y, um);
+      await touch(page, "move", g2x + span * 0.9, g2y + 6, um);
       await touch(page, "move", g2x, g2y + span * 0.6, um);
       await touch(page, "move", g2x, g2y - span * 0.6, um);
       await touch(page, "end", g2x, g2y - span * 0.6, um);
       await page.waitForTimeout(150);
       const h = await getState(page);
       if (h.shotCount !== s0.shotCount) errors.push("warn release fired");
+      if (h.aimAngleDeg !== 0) errors.push("warn release angle " + h.aimAngleDeg);
       // normal shot still fires
       await touch(page, "start", g2x, g2y, um);
       await touch(page, "move", g2x + 10, g2y + span * 0.8, um);

@@ -1,6 +1,6 @@
 [package]
 name = "korona"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2021"
 description = "Korona — Finnish wooden disc table game for the browser."
 license-file = "LICENSE"

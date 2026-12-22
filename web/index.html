@@ -573,6 +573,8 @@ if (!hasGL) {
       e.preventDefault();
       e.stopPropagation();
       clearHeldKeys();
+      // While aiming, Esc cancels the shot (stick back to straight) instead of opening settings.
+      if (parseLatestState().aiming) { sendAction(14, 0); return; }
       settings.open();
       return;
     }

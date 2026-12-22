@@ -735,6 +735,13 @@ pub struct MatchState {
 }
 
 impl MatchState {
+    /// Reset the stick to straight ahead (local 0 deg, drawn straight down behind the molo
+    /// for the shooter) with no pull-back. Used by every cancel path (v0.1.12).
+    pub fn reset_aim(&mut self) {
+        self.aim_angle_deg = 0.0;
+        self.aim_power = 0.0;
+    }
+
     pub fn new(config: MatchConfig) -> Self {
         let mut state = Self {
             world: PhysicsWorld::new(config.physics_preset),
@@ -2767,6 +2774,18 @@ mod tests {
         assert_eq!(m.shot_count, 1);
         assert_eq!(m.phase, MatchPhase::Moving);
         assert!(m.world.molo.vel.y > 0.0);
+    }
+
+    #[test]
+    fn reset_aim_straightens_stick_for_every_seat() {
+        let mut m = MatchState::new(MatchConfig::default());
+        for seat in [Seat::South, Seat::West, Seat::North, Seat::East] {
+            m.active_seat = seat;
+            m.aim_angle_deg = 72.0;
+            m.aim_power = 0.6;
+            m.reset_aim();
+            assert_eq!((m.aim_angle_deg, m.aim_power), (0.0, 0.0));
+        }
     }
 
     #[test]

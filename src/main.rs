@@ -1,4 +1,4 @@
-//! Korona (v0.1.11 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.12 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
@@ -239,6 +239,7 @@ impl App {
 
     fn cancel_aim(&mut self) {
         self.gesture = Gesture::Idle;
+        self.state.reset_aim();
         self.keyboard_aim_visible = false;
         self.keyboard_aim_clamped = false;
         self.collector.active_touch_id = None;
@@ -256,7 +257,7 @@ impl App {
         self.keyboard_aim_visible = false;
         self.keyboard_aim_clamped = false;
         self.push_cancel = PushCancel::None;
-        self.state.aim_power = 0.0;
+        self.state.reset_aim();
         self.molo_placed_this_turn = false;
         self.coach_step = CoachStep::DragMolo;
     }
@@ -986,8 +987,13 @@ impl App {
                 } else if was_phase == MatchPhase::Teikkaus {
                     self.human_teikkaus_done = true;
                 }
-            } else if self.coach_step == CoachStep::PullPower {
-                self.coach_step = CoachStep::GrabStick;
+            } else {
+                if over_cancel || cancel_zone {
+                    self.state.reset_aim();
+                }
+                if self.coach_step == CoachStep::PullPower {
+                    self.coach_step = CoachStep::GrabStick;
+                }
             }
             self.keyboard_aim_visible = false;
             self.keyboard_aim_clamped = false;
