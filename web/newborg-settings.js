@@ -348,6 +348,10 @@ export function createGameSettings(config = {}) {
 
   // DOM references when running in a browser environment.
   let dialog = null;
+  let sheetEl = null;
+  let headerEl = null;
+  let tablistEl = null;
+  let bodyEl = null;
   let tabButtons = new Map();
   let tabPanels = new Map();
   let controlsListEl = null;
@@ -983,6 +987,62 @@ export function createGameSettings(config = {}) {
     pressedOutside = false;
   }
 
+  function isSmallViewport() {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth <= 640 || window.innerHeight <= 540;
+  }
+
+  function syncDialogHeight() {
+    if (!dialog || !dialog.open || !sheetEl || !bodyEl) return;
+    if (isSmallViewport()) {
+      dialog.style.removeProperty('height');
+      return;
+    }
+
+    const dialogRect = dialog.getBoundingClientRect();
+    const borderY = Math.max(0, Math.ceil(dialogRect.height - dialog.clientHeight));
+    const headerH = headerEl ? headerEl.getBoundingClientRect().height : 0;
+    const tablistH = tablistEl ? tablistEl.getBoundingClientRect().height : 0;
+    const chromeHeight = Math.ceil(headerH + tablistH + borderY);
+
+    const bodyWidth = Math.floor(bodyEl.getBoundingClientRect().width);
+    let maxPanelHeight = 0;
+
+    for (const panel of tabPanels.values()) {
+      const wasHidden = panel.hidden;
+      if (wasHidden) {
+        panel.style.position = 'absolute';
+        panel.style.visibility = 'hidden';
+        panel.style.pointerEvents = 'none';
+        panel.style.left = '0';
+        panel.style.top = '0';
+        panel.style.width = bodyWidth > 0 ? bodyWidth + 'px' : 'auto';
+        panel.hidden = false;
+      }
+      const h = Math.ceil(panel.scrollHeight);
+      if (h > maxPanelHeight) maxPanelHeight = h;
+      if (wasHidden) {
+        panel.hidden = true;
+        panel.style.removeProperty('position');
+        panel.style.removeProperty('visibility');
+        panel.style.removeProperty('pointer-events');
+        panel.style.removeProperty('left');
+        panel.style.removeProperty('top');
+        panel.style.removeProperty('width');
+      }
+    }
+
+    const maxViewportHeight = Math.max(240, Math.floor(window.innerHeight - 32));
+    const desiredHeight = Math.min(chromeHeight + maxPanelHeight + 2, maxViewportHeight);
+    dialog.style.height = desiredHeight + 'px';
+  }
+
+  function handleWindowResize() {
+    if (openState) {
+      syncDialogHeight();
+    }
+  }
+
   function ensureDialog() {
     if (dialog || typeof document === 'undefined' || !document.body) return;
 
@@ -991,12 +1051,14 @@ export function createGameSettings(config = {}) {
     dialog.setAttribute('closedby', 'any');
 
     const sheet = createEl('div', 'ngl-settings-sheet');
+    sheetEl = sheet;
 
     const grab = createEl('div', 'ngl-grab-handle');
     grab.setAttribute('aria-hidden', 'true');
     sheet.appendChild(grab);
 
     const header = createEl('header', 'ngl-settings-header');
+    headerEl = header;
     const headingWrap = createEl('div', 'ngl-settings-heading');
     const titleEl = createEl('h1', 'ngl-settings-title', title);
     titleEl.id = uid + '-title';
@@ -1015,6 +1077,7 @@ export function createGameSettings(config = {}) {
     sheet.appendChild(header);
 
     const tablist = createEl('div', 'ngl-tablist');
+    tablistEl = tablist;
     tablist.setAttribute('role', 'tablist');
     tablist.setAttribute('aria-label', 'Settings sections');
     tablist.setAttribute('focusgroup', 'tablist nomemory');
@@ -1037,6 +1100,7 @@ export function createGameSettings(config = {}) {
     sheet.appendChild(tablist);
 
     const body = createEl('div', 'ngl-settings-body');
+    bodyEl = body;
     for (const tab of availableTabs) {
       const panel = createEl('div', 'ngl-tabpanel');
       panel.setAttribute('role', 'tabpanel');
@@ -1090,6 +1154,12 @@ export function createGameSettings(config = {}) {
     if (!wasOpen && onOpenChange) {
       onOpenChange(true);
     }
+    syncDialogHeight();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (openState) syncDialogHeight();
+      });
+    }
   }
 
   function close() {
@@ -1130,6 +1200,8 @@ export function createGameSettings(config = {}) {
     }
     if (typeof window !== 'undefined') {
       window.removeEventListener('storage', handleStorageEvent);
+      window.removeEventListener('resize', handleWindowResize);
+      window.removeEventListener('orientationchange', handleWindowResize);
     }
     if (mediaQuery && typeof mediaQuery.removeEventListener === 'function') {
       mediaQuery.removeEventListener('change', handleMediaChange);
@@ -1144,6 +1216,10 @@ export function createGameSettings(config = {}) {
       }
       dialog.remove();
       dialog = null;
+      sheetEl = null;
+      headerEl = null;
+      tablistEl = null;
+      bodyEl = null;
     }
   }
 
@@ -1175,6 +1251,7 @@ export function createGameSettings(config = {}) {
     setTheme,
     setDisplayOption,
     getState: snapshotState,
+    syncLayout: syncDialogHeight,
     destroy,
   };
 
@@ -1185,6 +1262,8 @@ export function createGameSettings(config = {}) {
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('storage', handleStorageEvent);
+    window.addEventListener('resize', handleWindowResize);
+    window.addEventListener('orientationchange', handleWindowResize);
   }
   if (typeof globalThis !== 'undefined' && typeof globalThis.matchMedia === 'function') {
     try {
