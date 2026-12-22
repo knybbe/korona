@@ -1,4 +1,4 @@
-//! Korona (v0.1.13 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.14 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;

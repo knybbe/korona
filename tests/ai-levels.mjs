@@ -114,7 +114,7 @@ const LEVELS = ["Easy", "Casual", "Normal", "Hard", "Expert"];
     try {
       await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
       const badge = await page.locator(".badge").textContent().catch(() => "");
-      if (!badge.includes("v0.1.13")) errors.push("badge " + badge);
+      if (!badge.includes("v0.1.14")) errors.push("badge " + badge);
       await waitReady(page);
       const s0 = await getState(page);
       if ((s0.draft || {}).ai !== "Normal") errors.push("default not Normal: " + JSON.stringify(s0.draft));

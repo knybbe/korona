@@ -129,7 +129,7 @@ const results = [];
     try {
       await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
       const badge = await page.locator(".badge").textContent().catch(() => "");
-      if (!badge.includes("v0.1.13")) errors.push("badge " + badge);
+      if (!badge.includes("v0.1.14")) errors.push("badge " + badge);
       await waitReady(page);
       await clickA11y(page, /Play Korona/i);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());

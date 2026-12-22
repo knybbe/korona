@@ -125,7 +125,7 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.13")) {
+        if (!badgeText || !badgeText.includes("v0.1.14")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
