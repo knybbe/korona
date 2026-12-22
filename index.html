@@ -142,7 +142,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         <div id="err" role="alert"></div>
       </div>
     </div>
-    <div class="badge">v0.1.11 · e807d3d</div>
+    <div class="badge">v0.1.12 · 3addcd5</div>
   </div>
   <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </main>
@@ -381,7 +381,7 @@ function mountGameSlot(container){
 const settings = createGameSettings({
   gameId: "korona",
   title: "Korona",
-  subtitle: "v0.1.11 Preview",
+  subtitle: "v0.1.12 Preview",
   actions: [
     { id: "aimLeft", label: "Aim Left", defaultCodes: ["ArrowLeft", "KeyA"] },
     { id: "aimRight", label: "Aim Right", defaultCodes: ["ArrowRight", "KeyD"] },
@@ -573,6 +573,8 @@ if (!hasGL) {
       e.preventDefault();
       e.stopPropagation();
       clearHeldKeys();
+      // While aiming, Esc cancels the shot (stick back to straight) instead of opening settings.
+      if (parseLatestState().aiming) { sendAction(14, 0); return; }
       settings.open();
       return;
     }
