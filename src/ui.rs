@@ -68,11 +68,7 @@ impl UiAction {
             UiAction::ToggleSeat(s) => (2, s as i32),
             UiAction::SetAi(d) => (
                 3,
-                match d {
-                    AiDifficulty::Easy => 0,
-                    AiDifficulty::Normal => 1,
-                    AiDifficulty::Hard => 2,
-                },
+                d.index(),
             ),
             UiAction::SetPhysics(p) => (
                 4,
@@ -104,11 +100,7 @@ impl UiAction {
                 _ => GameMode::TwoPlayer,
             })),
             2 => Some(UiAction::ToggleSeat(Seat::from_index(arg.max(0) as usize))),
-            3 => Some(UiAction::SetAi(match arg {
-                0 => AiDifficulty::Easy,
-                2 => AiDifficulty::Hard,
-                _ => AiDifficulty::Normal,
-            })),
+            3 => Some(UiAction::SetAi(AiDifficulty::from_index(arg))),
             4 => Some(UiAction::SetPhysics(if arg == 1 {
                 PhysicsPreset::Forgiving
             } else {
@@ -855,7 +847,7 @@ impl UiSystem {
         if wide_short {
             // 2-column compact setup card for phone landscape (`844x390`) — zero overflow!
             let card_w = (sw - 28.0).min(604.0);
-            let card_h = if show_rotate { 304.0 } else { 264.0 };
+            let card_h = 300.0;
             let cx = (sw - card_w) * 0.5;
             let cy = ((sh - card_h) * 0.5).max(6.0);
             let card = Rect::new(cx, cy, card_w, card_h);
@@ -879,27 +871,19 @@ impl UiSystem {
             let left_x = cx + 16.0;
             let right_x = left_x + col_w + col_gap;
 
-            let (r1_y, r2_y, cta_y) = if show_rotate {
-                (cy + 40.0, cy + 106.0, cy + 244.0)
-            } else {
-                (cy + 44.0, cy + 118.0, cy + 202.0)
-            };
+            let (r1_y, r2_y, r3_y, cta_y) = (cy + 40.0, cy + 106.0, cy + 172.0, cy + 244.0);
 
             // Row 1: Mode (left) | Physics (right)
             self.draw_mode_selector(Rect::new(left_x, r1_y, col_w, 62.0), cfg, ctx, pal);
             self.draw_physics_selector(Rect::new(right_x, r1_y, col_w, 62.0), cfg, ctx, pal);
 
-            // Row 2: Seats (left) | AI Difficulty (right)
-            self.draw_seats_selector(Rect::new(left_x, r2_y, col_w, 62.0), cfg, ctx, pal);
-            self.draw_ai_selector(Rect::new(right_x, r2_y, col_w, 62.0), cfg, ctx, pal);
+            // Row 2: AI Difficulty full width (5 tiers)
+            self.draw_ai_selector(Rect::new(left_x, r2_y, card_w - 32.0, 62.0), cfg, ctx, pal);
 
+            // Row 3: Seats (left) | Rotate (right, only with humans on several sides)
+            self.draw_seats_selector(Rect::new(left_x, r3_y, col_w, 62.0), cfg, ctx, pal);
             if show_rotate {
-                self.draw_rotate_selector(
-                    Rect::new(left_x, cy + 172.0, card_w - 32.0, 62.0),
-                    cfg,
-                    ctx,
-                    pal,
-                );
+                self.draw_rotate_selector(Rect::new(right_x, r3_y, col_w, 62.0), cfg, ctx, pal);
             }
 
             // CTA Row: Play + Rules
@@ -1151,11 +1135,13 @@ impl UiSystem {
         let track = Rect::new(area.x, area.y + 17.0, area.w, 44.0);
         draw_rounded_box(track, 11.0, pal.track_bg, None);
         let gap = 4.0;
-        let seg_w = (track.w - gap * 4.0) / 3.0;
+        let seg_w = (track.w - gap * 6.0) / 5.0;
         let items = [
             (AiDifficulty::Easy, "Easy", "ai-easy", "AI: Easy"),
+            (AiDifficulty::Casual, "Casual", "ai-casual", "AI: Casual"),
             (AiDifficulty::Normal, "Normal", "ai-normal", "AI: Normal"),
             (AiDifficulty::Hard, "Hard", "ai-hard", "AI: Hard"),
+            (AiDifficulty::Expert, "Expert", "ai-expert", "AI: Expert"),
         ];
         for (i, (d, label, id, a11y)) in items.iter().enumerate() {
             let rx = track.x + gap + i as f32 * (seg_w + gap);

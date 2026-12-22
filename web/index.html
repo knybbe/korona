@@ -111,6 +111,8 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 .a11y-layer button{pointer-events:none;background:hsl(var(--background));color:hsl(var(--foreground))}
 .k-game-slot{display:flex;flex-direction:column;gap:12px}
 .k-seg-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-seg-5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-seg-5 button{min-width:0;padding-left:2px;padding-right:2px;font-size:13px;white-space:nowrap}
 .k-seg-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
 .k-actions-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px;padding-top:2px}
 @media (max-height:430px){
@@ -334,9 +336,11 @@ function mountGameSlot(container){
   aiTitle.textContent = "AI Difficulty";
   const ai = makeSegGroup([
     { id: "Easy", label: "Easy", onClick: () => sendAction(3, 0) },
-    { id: "Normal", label: "Normal", onClick: () => sendAction(3, 1) },
-    { id: "Hard", label: "Hard", onClick: () => sendAction(3, 2) },
-  ]);
+    { id: "Casual", label: "Casual", onClick: () => sendAction(3, 1) },
+    { id: "Normal", label: "Normal", onClick: () => sendAction(3, 2) },
+    { id: "Hard", label: "Hard", onClick: () => sendAction(3, 3) },
+    { id: "Expert", label: "Expert", onClick: () => sendAction(3, 4) },
+  ], "k-seg-5");
   ai.wrap.setAttribute("aria-label", "AI difficulty");
   tuneGroup.append(physTitle, physics.wrap, aiTitle, ai.wrap);
 

@@ -49,9 +49,7 @@ fn choose_teikkaus_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
     let base_power = (v_ideal / params.v_max).clamp(0.25, 0.82);
 
     let (ang_jitter, pow_jitter) = match state.config.ai_difficulty {
-        AiDifficulty::Easy => (3.0, 0.14),
-        AiDifficulty::Normal => (1.4, 0.065),
-        AiDifficulty::Hard => (0.5, 0.02),
+        d => d.teikkaus_jitter(),
     };
 
     let angle_deg = rng.range_f32(-ang_jitter, ang_jitter);
@@ -71,9 +69,7 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
     let params = state.config.physics_preset.params();
 
     let num_samples: usize = match diff {
-        AiDifficulty::Easy => 5,
-        AiDifficulty::Normal => 9,
-        AiDifficulty::Hard => 15,
+        d => d.candidates(),
     };
 
     // Collect obligated mummo disc IDs owed by this shooter (2P only).
@@ -179,9 +175,7 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
                     eval_direct_pocket(state, seat, molo_pos, d.pos, d.id, p_aim)
                 {
                     let noise = match diff {
-                        AiDifficulty::Easy => rng.range_f32(-14.0, 14.0),
-                        AiDifficulty::Normal => rng.range_f32(-5.0, 5.0),
-                        AiDifficulty::Hard => rng.range_f32(-1.2, 1.2),
+                        d => rng.range_f32(-d.bank_noise(), d.bank_noise()),
                     };
                     let sc = quality + noise;
                     if sc > best_score {
@@ -252,9 +246,7 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
 
     // Apply execution inaccuracy based on AI difficulty.
     let (ang_err, pow_err) = match diff {
-        AiDifficulty::Easy => (4.2, 0.13),
-        AiDifficulty::Normal => (1.5, 0.055),
-        AiDifficulty::Hard => (0.42, 0.018),
+        d => d.shot_jitter(),
     };
     best_plan.angle_deg = (best_plan.angle_deg + rng.range_f32(-ang_err, ang_err)).clamp(
         -crate::rules::MAX_AIM_ANGLE_DEG,
@@ -448,9 +440,40 @@ mod tests {
     use crate::rules::{MatchConfig, MatchPhase};
 
     #[test]
+    fn five_difficulty_tiers_round_trip_and_progress() {
+        let labels = ["Easy", "Casual", "Normal", "Hard", "Expert"];
+        for (i, d) in AiDifficulty::ALL.into_iter().enumerate() {
+            assert_eq!(d.index(), i as i32);
+            assert_eq!(AiDifficulty::from_index(i as i32), d);
+            assert_eq!(d.label(), labels[i]);
+            assert_eq!(AiDifficulty::from_label(labels[i]), d);
+        }
+        assert_eq!(AiDifficulty::from_index(9), AiDifficulty::Normal);
+        assert_eq!(AiDifficulty::from_label("bogus"), AiDifficulty::Normal);
+        assert_eq!(MatchConfig::default().ai_difficulty, AiDifficulty::Normal);
+        for w in AiDifficulty::ALL.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            assert!(b.shot_jitter().0 < a.shot_jitter().0 && b.shot_jitter().1 < a.shot_jitter().1);
+            assert!(b.teikkaus_jitter().0 < a.teikkaus_jitter().0 && b.teikkaus_jitter().1 < a.teikkaus_jitter().1);
+            assert!(b.bank_noise() < a.bank_noise());
+            assert!(b.candidates() > a.candidates());
+        }
+        // Historical tuning preserved: Easy, Casual (old Normal), Expert (old Hard).
+        assert_eq!(AiDifficulty::Easy.shot_jitter(), (4.2, 0.13));
+        assert_eq!(AiDifficulty::Easy.teikkaus_jitter(), (3.0, 0.14));
+        assert_eq!((AiDifficulty::Easy.candidates(), AiDifficulty::Easy.bank_noise()), (5, 14.0));
+        assert_eq!(AiDifficulty::Casual.shot_jitter(), (1.5, 0.055));
+        assert_eq!(AiDifficulty::Casual.teikkaus_jitter(), (1.4, 0.065));
+        assert_eq!((AiDifficulty::Casual.candidates(), AiDifficulty::Casual.bank_noise()), (9, 5.0));
+        assert_eq!(AiDifficulty::Expert.shot_jitter(), (0.42, 0.018));
+        assert_eq!(AiDifficulty::Expert.teikkaus_jitter(), (0.5, 0.02));
+        assert_eq!((AiDifficulty::Expert.candidates(), AiDifficulty::Expert.bank_noise()), (15, 1.2));
+    }
+
+    #[test]
     fn ai_executes_valid_teikkaus_bank_shot() {
         let mut cfg = MatchConfig::default();
-        cfg.ai_difficulty = AiDifficulty::Hard;
+        cfg.ai_difficulty = AiDifficulty::Expert;
         let mut m = MatchState::new(cfg);
         let mut rng = Rng::new(42);
 
@@ -462,8 +485,8 @@ mod tests {
         assert_eq!(m.teikkaus_results.len(), 1);
         let dist = m.teikkaus_results[0]
             .dist_to_baseline
-            .expect("Hard AI teikkaus shot must be valid");
-        assert!(dist < 0.12, "Hard AI teikkaus stopped {dist} m from baseline");
+            .expect("Expert AI teikkaus shot must be valid");
+        assert!(dist < 0.12, "Expert AI teikkaus stopped {dist} m from baseline");
         assert_eq!(m.phase, MatchPhase::Teikkaus);
     }
 }

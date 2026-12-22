@@ -164,16 +164,102 @@ impl GameMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiDifficulty {
     Easy,
+    Casual,
     Normal,
     Hard,
+    Expert,
 }
 
 impl AiDifficulty {
+    /// All five tiers, weakest first (index order 0..=4).
+    pub const ALL: [AiDifficulty; 5] = [
+        AiDifficulty::Easy,
+        AiDifficulty::Casual,
+        AiDifficulty::Normal,
+        AiDifficulty::Hard,
+        AiDifficulty::Expert,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             AiDifficulty::Easy => "Easy",
+            AiDifficulty::Casual => "Casual",
             AiDifficulty::Normal => "Normal",
             AiDifficulty::Hard => "Hard",
+            AiDifficulty::Expert => "Expert",
+        }
+    }
+
+    pub fn index(self) -> i32 {
+        match self {
+            AiDifficulty::Easy => 0,
+            AiDifficulty::Casual => 1,
+            AiDifficulty::Normal => 2,
+            AiDifficulty::Hard => 3,
+            AiDifficulty::Expert => 4,
+        }
+    }
+
+    /// Unknown indices fall back to Normal.
+    pub fn from_index(i: i32) -> AiDifficulty {
+        match i {
+            0 => AiDifficulty::Easy,
+            1 => AiDifficulty::Casual,
+            3 => AiDifficulty::Hard,
+            4 => AiDifficulty::Expert,
+            _ => AiDifficulty::Normal,
+        }
+    }
+
+    /// Unknown labels fall back to Normal.
+    pub fn from_label(s: &str) -> AiDifficulty {
+        AiDifficulty::ALL
+            .into_iter()
+            .find(|d| d.label().eq_ignore_ascii_case(s))
+            .unwrap_or(AiDifficulty::Normal)
+    }
+
+    /// Regular-shot jitter: (angle deg, power fraction).
+    pub fn shot_jitter(self) -> (f32, f32) {
+        match self {
+            AiDifficulty::Easy => (4.2, 0.13),
+            AiDifficulty::Casual => (1.5, 0.055),
+            AiDifficulty::Normal => (1.0, 0.040),
+            AiDifficulty::Hard => (0.68, 0.027),
+            AiDifficulty::Expert => (0.42, 0.018),
+        }
+    }
+
+    /// Opening (teikkaus) shot jitter: (angle deg, power fraction).
+    pub fn teikkaus_jitter(self) -> (f32, f32) {
+        match self {
+            AiDifficulty::Easy => (3.0, 0.14),
+            AiDifficulty::Casual => (1.4, 0.065),
+            AiDifficulty::Normal => (1.0, 0.047),
+            AiDifficulty::Hard => (0.72, 0.032),
+            AiDifficulty::Expert => (0.5, 0.02),
+        }
+    }
+
+    /// Number of candidate molo positions evaluated.
+    pub fn candidates(self) -> usize {
+        match self {
+            AiDifficulty::Easy => 5,
+            AiDifficulty::Casual => 9,
+            AiDifficulty::Normal => 11,
+            AiDifficulty::Hard => 13,
+            AiDifficulty::Expert => 15,
+        }
+    }
+
+    /// Bank-shot aim noise half-range (deg).
+    pub fn bank_noise(self) -> f32 {
+        match self {
+            AiDifficulty::Easy => 14.0,
+            AiDifficulty::Casual => 5.0,
+            AiDifficulty::Normal => 3.5,
+            AiDifficulty::Hard => 2.2,
+            AiDifficulty::Expert => 1.2,
         }
     }
 }
