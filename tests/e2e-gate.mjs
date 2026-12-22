@@ -125,7 +125,7 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.9")) {
+        if (!badgeText || !badgeText.includes("v0.1.10")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
@@ -219,6 +219,13 @@ async function clickA11y(page, labelRegex) {
                 c.dispatchEvent(new TouchEvent("touchcancel", { touches: [], changedTouches: [mk(x1, y1)], bubbles: true, cancelable: true }));
               }, { x1: tx, y1: ty });
               await page.waitForTimeout(120);
+              if (side === "top") {
+                // v0.1.10: pushing toward the board past -100% resets to placing the molo.
+                if (st.aiming || st.status !== "Your turn: place the molo") {
+                  errors.push("Push-up past -100% did not reset to molo placement: " + JSON.stringify(st));
+                }
+                continue;
+              }
               if (!(st.aiming && st.aimPower >= 0.99)) {
                 shotWorked = false;
                 errors.push("Side pull " + side + " did not reach 100%: " + JSON.stringify(st));

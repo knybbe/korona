@@ -1,4 +1,4 @@
-//! Korona (v0.1.9 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.10 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
@@ -23,7 +23,7 @@ use physics::{PhysicsPreset, BASELINE_HALF_SPAN, BASELINE_OFFSET, MOLO_HEIGHT};
 use platform::{push_json_str, DebugCmd};
 use render::{cue_stick_world_endpoints, AimVisual, BoardCamera, BoardRenderer};
 use rules::{
-    clamp_aim_from_pull_local, power_from_span, AiDifficulty, GameMode, MatchConfig, MatchPhase,
+    clamp_aim_from_pull_local, power_from_span, push_cancel_state, room_along, PushCancel, AiDifficulty, GameMode, MatchConfig, MatchPhase,
     MatchState, PieceColor, Rng, AI_AIM_DURATION_S, FULL_PULL_SCREEN_FRAC, MAX_AIM_ANGLE_DEG,
     MIN_SHOT_POWER,
 };
@@ -69,6 +69,7 @@ enum Gesture {
         power: f32,
         clamped: bool,
         over_cancel: bool,
+        cancel_zone: bool,
     },
 }
 
@@ -176,6 +177,8 @@ struct App {
     keyboard_aim_clamped: bool,
     /// Screen point where the stick was grabbed; power is measured from here (v0.1.4).
     aim_grab: Vec2,
+    /// Push-forward cancel classification of the current stick drag (v0.1.10).
+    push_cancel: PushCancel,
     shift_turn_repeat_t: f32,
     prev_ext_bits: u32,
     strike_flash_t: f32,
@@ -219,6 +222,7 @@ impl App {
             keyboard_aim_visible: false,
             keyboard_aim_clamped: false,
             aim_grab: Vec2::ZERO,
+            push_cancel: PushCancel::None,
             shift_turn_repeat_t: 0.0,
             prev_ext_bits: 0,
             strike_flash_t: 0.0,
@@ -242,6 +246,19 @@ impl App {
         if self.coach_step == CoachStep::PullPower {
             self.coach_step = CoachStep::GrabStick;
         }
+    }
+
+    /// Push past -100% toward the board: abort the shot and go back to placing the molo.
+    /// The rest of this gesture is swallowed (ConsumedUi) so it neither fires nor drags the
+    /// molo; lift and touch again to move it.
+    fn cancel_pull_to_molo(&mut self) {
+        self.gesture = Gesture::ConsumedUi;
+        self.keyboard_aim_visible = false;
+        self.keyboard_aim_clamped = false;
+        self.push_cancel = PushCancel::None;
+        self.state.aim_power = 0.0;
+        self.molo_placed_this_turn = false;
+        self.coach_step = CoachStep::DragMolo;
     }
 
     fn mark_tips_done(&mut self) {
@@ -322,8 +339,12 @@ impl App {
         {
             ("AI is aiming…", false)
         } else if human_aiming {
+            let in_cancel_zone =
+                matches!(self.gesture, Gesture::AimStick { cancel_zone: true, .. });
             if over_cancel {
                 ("Release to cancel shot", true)
+            } else if in_cancel_zone {
+                ("Keep sliding up to cancel and move the molo", true)
             } else if aim_clamped {
                 ("Forward shots only", true)
             } else {
@@ -853,6 +874,7 @@ impl App {
                     power,
                     clamped,
                     over_cancel,
+                    cancel_zone: false,
                 };
             }
         }
@@ -876,7 +898,20 @@ impl App {
         } else {
             base_span
         };
-        let power = power_from_span(dist_px, span);
+        let mut power = power_from_span(dist_px, span);
+
+        // Push-forward cancel: forward = shooter's board-local +Y projected to screen.
+        let seat = self.state.active_seat;
+        let molo_w = self.state.world.molo.pos;
+        let ahead_w = seat.local_to_world(seat.world_to_local(molo_w) + vec2(0.0, 0.1));
+        let a_s = self.cam.world3_to_screen(render::board_to_world3(molo_w, MOLO_HEIGHT * 0.5));
+        let b_s = self.cam.world3_to_screen(render::board_to_world3(ahead_w, MOLO_HEIGHT * 0.5));
+        let fwd = (b_s - a_s).try_normalize().unwrap_or(vec2(0.0, -1.0));
+        let cancel_span = base_span.min(room_along(self.aim_grab, fwd, sw, sh).max(24.0));
+        self.push_cancel = push_cancel_state(delta, fwd, cancel_span);
+        if self.push_cancel != PushCancel::None {
+            power = 0.0;
+        }
 
         let mut clamped = false;
         if let Some(b_world) = self.cam.screen_to_board(p_screen, MOLO_HEIGHT * 0.5) {
@@ -915,10 +950,15 @@ impl App {
             }
             Gesture::AimStick { .. } => {
                 let (power, clamped, over_cancel) = self.compute_stick_pull(p_screen);
+                if self.push_cancel == PushCancel::Reset {
+                    self.cancel_pull_to_molo();
+                    return;
+                }
                 self.gesture = Gesture::AimStick {
                     power,
                     clamped,
                     over_cancel,
+                    cancel_zone: self.push_cancel == PushCancel::Warn,
                 };
             }
         }
@@ -927,11 +967,15 @@ impl App {
     fn on_pointer_up(&mut self) {
         let finished = std::mem::replace(&mut self.gesture, Gesture::Idle);
         if let Gesture::AimStick {
-            power, over_cancel, ..
+            power,
+            over_cancel,
+            cancel_zone,
+            ..
         } = finished
         {
             let was_phase = self.state.phase;
             let fired = !over_cancel
+                && !cancel_zone
                 && self.can_human_shoot()
                 && self.state.release_aimed_shot(self.state.aim_angle_deg, power);
             if fired {
@@ -1251,6 +1295,7 @@ async fn main() {
                 power,
                 clamped,
                 over_cancel,
+                ..
             } => (Some(*power), *clamped, *over_cancel, true),
             _ => (None, false, false, false),
         };

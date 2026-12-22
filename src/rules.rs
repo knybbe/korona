@@ -342,6 +342,43 @@ pub fn power_from_span(pull_dist_px: f32, full_span: f32) -> f32 {
     (pull_dist_px.max(0.0) / full_span.max(1.0)).clamp(0.0, 1.0).powf(POWER_CURVE_EXP)
 }
 
+/// Push-forward cancel (v0.1.10): pushing the finger from the grab point toward the board
+/// (away from the shooter) warns, then past -100% resets to placing the molo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushCancel {
+    None,
+    Warn,
+    Reset,
+}
+
+/// Fraction of `cancel_span` of forward push where the cancel warning starts.
+pub const PUSH_WARN_FRAC: f32 = 0.4;
+/// Forward push must exceed this times the sideways movement to count as a warning,
+/// so steep side shots with slight upward drift are not disrupted.
+pub const PUSH_WARN_LATERAL_RATIO: f32 = 0.7;
+
+/// Classify a drag `delta` (screen px from the grab point) against the shooter's screen-space
+/// `forward_dir` (unit vector toward the board) and the -100% `cancel_span` in px.
+pub fn push_cancel_state(delta: Vec2, forward_dir: Vec2, cancel_span: f32) -> PushCancel {
+    let fwd = delta.dot(forward_dir);
+    let lateral = delta.perp_dot(forward_dir).abs();
+    let span = cancel_span.max(1.0);
+    if fwd >= span {
+        PushCancel::Reset
+    } else if fwd >= span * PUSH_WARN_FRAC && fwd >= lateral * PUSH_WARN_LATERAL_RATIO {
+        PushCancel::Warn
+    } else {
+        PushCancel::None
+    }
+}
+
+/// Room (px) from `grab` to the screen edge along unit `dir`, minus a 2 px margin.
+pub fn room_along(grab: Vec2, dir: Vec2, sw: f32, sh: f32) -> f32 {
+    let tx = if dir.x > 1e-4 { (sw - 2.0 - grab.x) / dir.x } else if dir.x < -1e-4 { (grab.x - 2.0) / -dir.x } else { f32::INFINITY };
+    let ty = if dir.y > 1e-4 { (sh - 2.0 - grab.y) / dir.y } else if dir.y < -1e-4 { (grab.y - 2.0) / -dir.y } else { f32::INFINITY };
+    tx.min(ty)
+}
+
 /// Releases below 5% power abort the shot instead of firing.
 pub fn is_release_cancelled(power01: f32) -> bool {
     power01 < MIN_SHOT_POWER
@@ -2644,6 +2681,35 @@ mod tests {
         assert_eq!(m.shot_count, 1);
         assert_eq!(m.phase, MatchPhase::Moving);
         assert!(m.world.molo.vel.y > 0.0);
+    }
+
+    #[test]
+    fn push_cancel_classification() {
+        let up = vec2(0.0, -1.0);
+        let span = 90.0;
+        // Circular power is direction independent, incl. steep side shots.
+        assert!((power_from_span(vec2(90.0, 0.0).length(), span) - 1.0).abs() < 1e-6);
+        assert!((power_from_span(vec2(0.0, 90.0).length(), span) - 1.0).abs() < 1e-6);
+        assert_eq!(power_from_span(vec2(-30.0, 40.0).length(), span), power_from_span(vec2(50.0, 0.0).length(), span));
+        // Pulling back (down) or sideways never warns.
+        assert_eq!(push_cancel_state(vec2(0.0, 80.0), up, span), PushCancel::None);
+        assert_eq!(push_cancel_state(vec2(90.0, 0.0), up, span), PushCancel::None);
+        // Steep side shot with small upward drift: no warn.
+        assert_eq!(push_cancel_state(vec2(85.0, -40.0), up, span), PushCancel::None);
+        // Clear push up: warn, then reset at -100%.
+        assert_eq!(push_cancel_state(vec2(10.0, -40.0), up, span), PushCancel::Warn);
+        assert_eq!(push_cancel_state(vec2(0.0, -89.0), up, span), PushCancel::Warn);
+        assert_eq!(push_cancel_state(vec2(0.0, -90.0), up, span), PushCancel::Reset);
+        assert_eq!(push_cancel_state(vec2(40.0, -140.0), up, span), PushCancel::Reset);
+        // Rotated seat (board flipped, forward points down / right on screen).
+        let down = vec2(0.0, 1.0);
+        assert_eq!(push_cancel_state(vec2(0.0, -120.0), down, span), PushCancel::None);
+        assert_eq!(push_cancel_state(vec2(0.0, 95.0), down, span), PushCancel::Reset);
+        let right = vec2(1.0, 0.0);
+        assert_eq!(push_cancel_state(vec2(50.0, 5.0), right, span), PushCancel::Warn);
+        assert_eq!(push_cancel_state(vec2(0.0, -95.0), right, span), PushCancel::None);
+        // Room shrinks near the edge.
+        assert!((room_along(vec2(100.0, 50.0), up, 360.0, 800.0) - 48.0).abs() < 1e-4);
     }
 
     #[test]
