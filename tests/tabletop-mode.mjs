@@ -90,7 +90,7 @@ async function setupTabletopMatch(page) {
   // Select 2P
   await page.locator('[aria-label="Game mode"] button', { hasText: "2P" }).click();
   await page.waitForTimeout(80);
-  // Make sure S: You and N: You
+  // Make sure S: Human and N: Human
   const nBtn = page.locator('[aria-label="Players"] button').nth(1);
   const nTxt = await nBtn.textContent();
   if (nTxt && nTxt.includes("AI")) {
@@ -143,8 +143,8 @@ async function setupTabletopMatch(page) {
       await page.evaluate(() => { try { localStorage.setItem("korona-tips-done", "1"); } catch {} });
 
       const seats = await setupTabletopMatch(page);
-      if (!seats.sAfter.includes("You") || !seats.nAfter.includes("You")) {
-        errors.push("Expected S: You & N: You, got " + JSON.stringify(seats));
+      if (!seats.sAfter.includes("Human") || !seats.nAfter.includes("Human")) {
+        errors.push("Expected S: Human & N: Human, got " + JSON.stringify(seats));
       }
 
       // Check Settings constant height & zero vertical scroll on tablet

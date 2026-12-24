@@ -84,6 +84,7 @@ fn shade_normal(base: Color, normal: Vec3, ambient: f32, diffuse: f32, spec_boos
 pub struct BoardCamera {
     current_yaw: f32,
     current_tilt: f32,
+    ortho: bool,
     pub camera3d: Camera3D,
 }
 
@@ -92,6 +93,7 @@ impl Default for BoardCamera {
         let mut s = Self {
             current_yaw: 0.0,
             current_tilt: 1.0,
+            ortho: false,
             camera3d: Camera3D::default(),
         };
         s.rebuild_camera_for_viewport_with_tilt(Seat::South, 1.0, true, 0.0, 1100.0, 780.0);
@@ -100,6 +102,15 @@ impl Default for BoardCamera {
 }
 
 impl BoardCamera {
+    pub fn set_ortho(&mut self, ortho: bool) {
+        self.ortho = ortho;
+    }
+
+    #[cfg(test)]
+    pub fn is_ortho(&self) -> bool {
+        self.ortho
+    }
+
     pub fn update_with_tilt(&mut self, target_seat: Seat, target_tilt: f32, snap: bool, dt: f32) {
         self.rebuild_camera_for_viewport_with_tilt(
             target_seat,
@@ -189,6 +200,32 @@ impl BoardCamera {
         let sym_pad = if compact_landscape { 24.0 } else { 116.0 };
         let usable_v = ((sh - 2.0 * sym_pad) / sh).clamp(0.45, 0.92);
 
+        let out_dir = vec3(self.current_yaw.sin(), 0.0, self.current_yaw.cos());
+        let up_dir = -out_dir;
+
+        if self.ortho {
+            self.current_tilt = 0.0;
+            let outer_half = HALF_PLAY + RAIL_THICKNESS;
+            let board_span = 2.0 * outer_half + 0.05;
+            let usable_h = if aspect < 0.65 { 0.94 } else { 0.90 };
+            let h_from_v = board_span / usable_v;
+            let h_from_h = (board_span / usable_h) / aspect;
+            let ortho_h = h_from_v.max(h_from_h);
+            self.camera3d = Camera3D {
+                position: vec3(0.0, 3.0, 0.0),
+                target: Vec3::ZERO,
+                up: up_dir,
+                fovy: ortho_h,
+                aspect: Some(aspect),
+                projection: Projection::Orthographics,
+                render_target: None,
+                viewport: None,
+                z_near: 1.5,
+                z_far: 4.5,
+            };
+            return;
+        }
+
         let elev_deg = if aspect < 0.65 {
             64.0_f32
         } else if compact_landscape {
@@ -210,8 +247,6 @@ impl BoardCamera {
         };
         let dist = d_vert.max(d_horiz);
 
-        let out_dir = vec3(self.current_yaw.sin(), 0.0, self.current_yaw.cos());
-        let up_dir = -out_dir;
         let cam_offset = out_dir * (dist * polar.sin()) + vec3(0.0, dist * polar.cos(), 0.0);
 
         let outer_half = HALF_PLAY + RAIL_THICKNESS;
@@ -256,9 +291,13 @@ impl BoardCamera {
         }
     }
 
-    /// Projected screen-space metrics of the outer board frame:
-    /// `(top_width_px, bottom_width_px, min_y_px, max_y_px)`.
-    pub fn board_screen_bounds_for_viewport(&self, raw_sw: f32, raw_sh: f32) -> (f32, f32, f32, f32) {
+    /// Projected screen-space edge lengths and vertical bounds of the outer board frame:
+    /// `(top_width_px, bottom_width_px, left_height_px, right_height_px, min_y_px, max_y_px)`.
+    pub fn board_screen_edges_for_viewport(
+        &self,
+        raw_sw: f32,
+        raw_sh: f32,
+    ) -> (f32, f32, f32, f32, f32, f32) {
         let sw = raw_sw.max(1.0);
         let sh = raw_sh.max(1.0);
         let outer = HALF_PLAY + RAIL_THICKNESS;
@@ -267,21 +306,46 @@ impl BoardCamera {
         let ne = self.board_to_screen_for_viewport(vec2(outer, outer), h, sw, sh);
         let sw_c = self.board_to_screen_for_viewport(vec2(-outer, -outer), h, sw, sh);
         let se = self.board_to_screen_for_viewport(vec2(outer, -outer), h, sw, sh);
-        let top_w = (ne.x - nw.x).abs();
-        let bot_w = (se.x - sw_c.x).abs();
+        let top_w = ne.distance(nw);
+        let bot_w = se.distance(sw_c);
+        let left_h = sw_c.distance(nw);
+        let right_h = se.distance(ne);
         let min_y = nw.y.min(ne.y).min(sw_c.y).min(se.y);
         let max_y = nw.y.max(ne.y).max(sw_c.y).max(se.y);
+        (top_w, bot_w, left_h, right_h, min_y, max_y)
+    }
+
+    /// Projected screen-space metrics of the outer board frame:
+    /// `(top_width_px, bottom_width_px, min_y_px, max_y_px)`.
+    #[cfg(test)]
+    pub fn board_screen_bounds_for_viewport(&self, raw_sw: f32, raw_sh: f32) -> (f32, f32, f32, f32) {
+        let (top_w, bot_w, _left_h, _right_h, min_y, max_y) =
+            self.board_screen_edges_for_viewport(raw_sw, raw_sh);
         (top_w, bot_w, min_y, max_y)
     }
 
     fn view_proj_matrix(&self, sw: f32, sh: f32) -> Mat4 {
         let aspect = self.camera3d.aspect.unwrap_or_else(|| sw / sh.max(1.0));
-        let proj = Mat4::perspective_rh_gl(
-            self.camera3d.fovy,
-            aspect,
-            self.camera3d.z_near,
-            self.camera3d.z_far,
-        );
+        let proj = match self.camera3d.projection {
+            Projection::Perspective => Mat4::perspective_rh_gl(
+                self.camera3d.fovy,
+                aspect,
+                self.camera3d.z_near,
+                self.camera3d.z_far,
+            ),
+            Projection::Orthographics => {
+                let top = self.camera3d.fovy * 0.5;
+                let right = top * aspect;
+                Mat4::orthographic_rh_gl(
+                    -right,
+                    right,
+                    -top,
+                    top,
+                    self.camera3d.z_near,
+                    self.camera3d.z_far,
+                )
+            }
+        };
         let view = Mat4::look_at_rh(
             self.camera3d.position,
             self.camera3d.target,
@@ -958,7 +1022,7 @@ fn build_static_board_meshes() -> Vec<Mesh> {
     let pocket_floor = rgb(32, 20, 13);
     let pocket_wall = rgb(44, 27, 17);
     for p in POCKETS {
-        push_flat_disc_2d(batch.current(), p, R_POCKET + 0.008, -0.022, 24, pocket_floor);
+        push_flat_disc_2d(batch.current(), p, R_POCKET, -0.022, 28, pocket_floor);
         push_cylinder_wall(batch.current(), p, R_POCKET, -0.022, 0.0002, 28, pocket_wall, true);
     }
 
@@ -1930,5 +1994,209 @@ mod tests {
 
         // Pushing DOWNWARD (into the board, past -100%) triggers PushCancel::Reset
         assert_eq!(push_cancel_state(vec2(0.0, 140.0), fwd, 120.0), PushCancel::Reset);
+    }
+
+    #[test]
+    fn ortho_exact_square_roundtrip_and_centering() {
+        use crate::rules::GameMode;
+
+        let configs = [
+            ("2P", MatchConfig { ortho_view: true, ..MatchConfig::default() }, Seat::South),
+            (
+                "2P Tabletop South",
+                MatchConfig {
+                    mode: GameMode::TwoPlayer,
+                    seat_human: [true, false, true, false],
+                    tabletop_tilt: true,
+                    ortho_view: true,
+                    ..MatchConfig::default()
+                },
+                Seat::South,
+            ),
+            (
+                "2P Tabletop North",
+                MatchConfig {
+                    mode: GameMode::TwoPlayer,
+                    seat_human: [true, false, true, false],
+                    tabletop_tilt: true,
+                    ortho_view: true,
+                    ..MatchConfig::default()
+                },
+                Seat::North,
+            ),
+            (
+                "4P Partners",
+                MatchConfig {
+                    mode: GameMode::FourPartners,
+                    ortho_view: true,
+                    ..MatchConfig::default()
+                },
+                Seat::South,
+            ),
+            (
+                "4P FFA West",
+                MatchConfig {
+                    mode: GameMode::FourFfa,
+                    seat_human: [false, true, false, false],
+                    ortho_view: true,
+                    ..MatchConfig::default()
+                },
+                Seat::West,
+            ),
+            (
+                "4P FFA North",
+                MatchConfig {
+                    mode: GameMode::FourFfa,
+                    seat_human: [false, false, true, false],
+                    ortho_view: true,
+                    ..MatchConfig::default()
+                },
+                Seat::North,
+            ),
+        ];
+
+        let viewports = [
+            (360.0_f32, 800.0_f32),
+            (412.0, 915.0),
+            (844.0, 390.0),
+            (820.0, 1180.0),
+            (1440.0, 900.0),
+        ];
+        let sample_pts = [
+            vec2(0.0, 0.0),
+            vec2(-0.35, -0.35),
+            vec2(0.35, -0.35),
+            vec2(-0.35, 0.35),
+            vec2(0.35, 0.35),
+            vec2(0.18, -BASELINE_OFFSET),
+            vec2(-0.18, BASELINE_OFFSET),
+        ];
+
+        let mut cam = BoardCamera::default();
+        cam.set_ortho(true);
+        assert!(cam.is_ortho());
+
+        for (name, cfg, active_seat) in configs {
+            let target_seat = cfg.camera_target_seat(active_seat);
+            let target_tilt = cfg.camera_tilt_sign(active_seat);
+            assert_eq!(target_tilt, 0.0, "ortho tilt sign must be 0.0 for {name}");
+            for (sw, sh) in viewports {
+                cam.rebuild_camera_for_viewport_with_tilt(target_seat, target_tilt, true, 0.0, sw, sh);
+                let (top_w, bot_w, left_h, right_h, min_y, max_y) =
+                    cam.board_screen_edges_for_viewport(sw, sh);
+                assert!(
+                    (top_w - bot_w).abs() < 0.5,
+                    "ortho width mismatch {name} {sw}x{sh}: top={top_w:.4} bot={bot_w:.4}"
+                );
+                assert!(
+                    (left_h - right_h).abs() < 0.5,
+                    "ortho height mismatch {name} {sw}x{sh}: left={left_h:.4} right={right_h:.4}"
+                );
+                assert!(
+                    (top_w - left_h).abs() < 0.5,
+                    "ortho not square {name} {sw}x{sh}: w={top_w:.4} h={left_h:.4}"
+                );
+                let mid_y = 0.5 * (min_y + max_y);
+                assert!(
+                    (mid_y - sh * 0.5).abs() <= 1.0,
+                    "ortho not centered {name} {sw}x{sh}: mid_y={mid_y:.3} sh/2={:.3}",
+                    sh * 0.5
+                );
+                for p in sample_pts {
+                    let s = cam.board_to_screen_for_viewport(p, MOLO_HEIGHT * 0.5, sw, sh);
+                    let back = cam
+                        .screen_to_board_for_viewport(s, MOLO_HEIGHT * 0.5, sw, sh)
+                        .expect("ortho unproject");
+                    assert!(
+                        p.distance(back) < 1e-4,
+                        "ortho roundtrip failed {name} {sw}x{sh} {p:?} -> {back:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ortho_aim_pullback_and_push_cancel_south_and_north() {
+        use crate::rules::{clamp_aim_from_pull_local, push_cancel_state, GameMode, PushCancel};
+
+        let cfg = MatchConfig {
+            mode: GameMode::TwoPlayer,
+            seat_human: [true, false, true, false],
+            tabletop_tilt: true,
+            ortho_view: true,
+            ..MatchConfig::default()
+        };
+        let mut state = MatchState::new(cfg);
+        state.skip_teikkaus();
+        let (sw, sh) = (820.0_f32, 1180.0_f32);
+        let mut cam = BoardCamera::default();
+        cam.set_ortho(true);
+
+        // South plays from bottom edge, pulls downward, pushes upward to cancel
+        state.active_seat = Seat::South;
+        state.place_molo_norm(0.0);
+        cam.rebuild_camera_for_viewport_with_tilt(
+            state.camera_target_seat(),
+            state.camera_tilt_sign(),
+            true,
+            0.0,
+            sw,
+            sh,
+        );
+        let ms = state.world.molo.pos;
+        let ms_s = cam.board_to_screen_for_viewport(ms, MOLO_HEIGHT * 0.5, sw, sh);
+        let ahead_s = cam.board_to_screen_for_viewport(
+            Seat::South.local_to_world(Seat::South.world_to_local(ms) + vec2(0.0, 0.1)),
+            MOLO_HEIGHT * 0.5,
+            sw,
+            sh,
+        );
+        let fwd_s = (ahead_s - ms_s).normalize();
+        assert!(fwd_s.y < -0.99, "South ortho forward should be straight up: {fwd_s:?}");
+        assert!(ms_s.y > sh * 0.5, "South molo must be in bottom half: {ms_s:?}");
+        let pull_s_world = cam
+            .screen_to_board_for_viewport(ms_s + vec2(0.0, 90.0), MOLO_HEIGHT * 0.5, sw, sh)
+            .unwrap();
+        let pull_s_local = Seat::South.world_to_local(ms) - Seat::South.world_to_local(pull_s_world);
+        let (ang_s, clamped_s) = clamp_aim_from_pull_local(pull_s_local, 0.0);
+        assert!(ang_s.abs() < 0.5 && !clamped_s, "South ortho pull down -> 0 deg, got {ang_s}");
+        assert_eq!(push_cancel_state(vec2(0.0, 90.0), fwd_s, 120.0), PushCancel::None);
+        assert_eq!(push_cancel_state(vec2(0.0, -140.0), fwd_s, 120.0), PushCancel::Reset);
+
+        // North plays from top edge in Tabletop + ortho, pulls upward, pushes downward to cancel
+        state.active_seat = Seat::North;
+        state.place_molo_norm(0.0);
+        cam.rebuild_camera_for_viewport_with_tilt(
+            state.camera_target_seat(),
+            state.camera_tilt_sign(),
+            true,
+            0.0,
+            sw,
+            sh,
+        );
+        let mn = state.world.molo.pos;
+        let mn_s = cam.board_to_screen_for_viewport(mn, MOLO_HEIGHT * 0.5, sw, sh);
+        let ahead_n = cam.board_to_screen_for_viewport(
+            Seat::North.local_to_world(Seat::North.world_to_local(mn) + vec2(0.0, 0.1)),
+            MOLO_HEIGHT * 0.5,
+            sw,
+            sh,
+        );
+        let fwd_n = (ahead_n - mn_s).normalize();
+        assert!(fwd_n.y > 0.99, "North ortho forward should be straight down: {fwd_n:?}");
+        assert!(mn_s.y < sh * 0.5, "North molo must be in top half: {mn_s:?}");
+        let (tip_n, butt_n) = cue_stick_world_endpoints(&state, 0.0, 0.8, true, 0.0);
+        let tip_ns = cam.world3_to_screen_for_viewport(tip_n, sw, sh);
+        let butt_ns = cam.world3_to_screen_for_viewport(butt_n, sw, sh);
+        assert!(butt_ns.y < tip_ns.y && tip_ns.y < mn_s.y, "North ortho stick points up");
+        let pull_n_world = cam
+            .screen_to_board_for_viewport(mn_s + vec2(0.0, -90.0), MOLO_HEIGHT * 0.5, sw, sh)
+            .unwrap();
+        let pull_n_local = Seat::North.world_to_local(mn) - Seat::North.world_to_local(pull_n_world);
+        let (ang_n, clamped_n) = clamp_aim_from_pull_local(pull_n_local, 0.0);
+        assert!(ang_n.abs() < 0.5 && !clamped_n, "North ortho pull up -> 0 deg, got {ang_n}");
+        assert_eq!(push_cancel_state(vec2(0.0, -90.0), fwd_n, 120.0), PushCancel::None);
+        assert_eq!(push_cancel_state(vec2(0.0, 140.0), fwd_n, 120.0), PushCancel::Reset);
     }
 }

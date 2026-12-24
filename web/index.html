@@ -114,6 +114,8 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 .k-seg-5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
 .k-seg-5 button{min-width:0;padding-left:2px;padding-right:2px;font-size:13px;white-space:nowrap}
 .k-seg-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-seats .ngl-segment-btn{padding:0 2px;white-space:nowrap}
+@media (max-width:380px){.k-seats.k-seg-4{gap:4px}.k-seats.k-seg-4 .ngl-segment-btn{font-size:12px}}
 .k-actions-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px;padding-top:2px}
 @media (max-height:430px){
   .card{flex-direction:row;flex-wrap:wrap;justify-content:center;width:min(520px,100%);gap:14px 20px;padding:14px 20px;text-align:left}
@@ -232,6 +234,7 @@ function parseLatestState(){
 }
 
 let gameSlotRefs = null;
+let displayViewRefs = null;
 function makeSegGroup(items, cls){
   const wrap = document.createElement("div");
   wrap.className = cls || "ngl-segmented";
@@ -258,8 +261,38 @@ function setSegActive(btns, activeId){
   }
 }
 
+function syncDisplayViewControl(){
+  if (!displayViewRefs) return;
+  const st = parseLatestState();
+  const draft = st.draft || {};
+  const ortho = typeof st.orthoView === "boolean" ? st.orthoView : !!draft.ortho;
+  setSegActive(displayViewRefs.viewBtns, ortho ? "ortho" : "tilted");
+}
+
+function ensureDisplayViewControl(){
+  if (displayViewRefs) return;
+  const displayTab = document.querySelector('dialog.ngl-settings-dialog button[role="tab"][id$="-tab-display"]');
+  if (!displayTab) return;
+  const inner = document.querySelector(`dialog.ngl-settings-dialog [role="tabpanel"][aria-labelledby="${displayTab.id}"] .ngl-tabpanel-inner`);
+  if (!inner) return;
+  const viewGroup = document.createElement("div");
+  viewGroup.className = "ngl-group";
+  const viewTitle = document.createElement("div");
+  viewTitle.className = "ngl-setting-name";
+  viewTitle.textContent = "Board View";
+  const seg = makeSegGroup([
+    { id: "tilted", label: "Tilted", onClick: () => sendAction(18, 0) },
+    { id: "ortho", label: "Top-Down", onClick: () => sendAction(18, 1) },
+  ], "k-seg-2");
+  seg.wrap.setAttribute("aria-label", "Board view");
+  viewGroup.append(viewTitle, seg.wrap);
+  inner.appendChild(viewGroup);
+  displayViewRefs = { viewBtns: seg.btns };
+}
+
 function syncGameSlot(){
   if (!gameSlotRefs) return;
+  syncDisplayViewControl();
   const st = parseLatestState();
   const draft = st.draft || {};
   const mode = draft.mode || st.mode || "2p";
@@ -274,14 +307,14 @@ function syncGameSlot(){
   setSegActive(gameSlotRefs.tabletopBtns, tabletop ? "on" : "off");
 
   const is2p = mode === "2p";
-  gameSlotRefs.seatsWrap.className = is2p ? "k-seg-2" : "k-seg-4";
+  gameSlotRefs.seatsWrap.className = (is2p ? "k-seg-2" : "k-seg-4") + " k-seats";
   for (let i = 0; i < 4; i++) {
     const def = gameSlotRefs.seatDefs[i];
     const btn = gameSlotRefs.seatBtns[i];
     const visible = !is2p || i < 2;
     btn.hidden = !visible;
     const isHuman = !!seats[def.idx];
-    btn.textContent = def.short + ": " + (isHuman ? "You" : "AI");
+    btn.textContent = def.short + ": " + (isHuman ? "Human" : "AI");
     btn.classList.toggle("is-active", isHuman);
     btn.setAttribute("aria-pressed", isHuman ? "true" : "false");
   }
@@ -321,7 +354,7 @@ function mountGameSlot(container){
     const b = document.createElement("button");
     b.type = "button";
     b.className = "ngl-segment-btn";
-    b.textContent = def.short + ": " + (i === 0 ? "You" : "AI");
+    b.textContent = def.short + ": " + (i === 0 ? "Human" : "AI");
     b.addEventListener("click", () => sendAction(2, def.idx));
     seatsWrap.appendChild(b);
     return b;
@@ -424,7 +457,9 @@ const settings = createGameSettings({
   onOpenChange(open) {
     clearHeldKeys();
     if (open) {
+      ensureDisplayViewControl();
       syncGameSlot();
+      syncDisplayViewControl();
     } else if (ready) {
       canvas.focus();
     }

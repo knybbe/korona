@@ -54,6 +54,7 @@ pub enum UiAction {
     ResetTips,
     DismissBanner,
     SetTabletopTilt(bool),
+    SetOrthoView(bool),
 }
 
 impl UiAction {
@@ -92,6 +93,7 @@ impl UiAction {
             UiAction::ResetTips => (15, 0),
             UiAction::DismissBanner => (16, 0),
             UiAction::SetTabletopTilt(on) => (17, if on { 1 } else { 0 }),
+            UiAction::SetOrthoView(on) => (18, if on { 1 } else { 0 }),
         }
     }
 
@@ -122,6 +124,7 @@ impl UiAction {
             15 => Some(UiAction::ResetTips),
             16 => Some(UiAction::DismissBanner),
             17 => Some(UiAction::SetTabletopTilt(arg != 0)),
+            18 => Some(UiAction::SetOrthoView(arg != 0)),
             _ => None,
         }
     }
@@ -1224,7 +1227,7 @@ impl UiSystem {
             let rx = area.x + i as f32 * (pill_w + gap);
             let r = Rect::new(rx, y, pill_w, 44.0);
             let is_hu = cfg.is_human(seat);
-            let role = if is_hu { "You" } else { "AI" };
+            let role = if is_hu { "Human" } else { "AI" };
             let label = if seats.len() == 2 && pill_w >= 120.0 {
                 format!("{}: {role}", seat.name())
             } else {

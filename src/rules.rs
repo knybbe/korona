@@ -478,6 +478,7 @@ pub struct MatchConfig {
     pub physics_preset: PhysicsPreset,
     pub rotate_to_shooter: bool,
     pub tabletop_tilt: bool,
+    pub ortho_view: bool,
 }
 
 impl Default for MatchConfig {
@@ -490,6 +491,7 @@ impl Default for MatchConfig {
             physics_preset: PhysicsPreset::Realistic,
             rotate_to_shooter: true,
             tabletop_tilt: false,
+            ortho_view: false,
         }
     }
 }
@@ -546,9 +548,12 @@ impl MatchConfig {
     }
 
     /// Perspective tilt sign: `+1.0` tilts toward the bottom (South),
-    /// `-1.0` tilts toward the top (North) in Tabletop 2P mode on North's turn.
+    /// `-1.0` tilts toward the top (North) in Tabletop 2P mode on North's turn,
+    /// `0.0` in strict top-down orthographic mode.
     pub fn camera_tilt_sign(&self, active_seat: Seat) -> f32 {
-        if self.tabletop_active() && active_seat == Seat::North {
+        if self.ortho_view {
+            0.0
+        } else if self.tabletop_active() && active_seat == Seat::North {
             -1.0
         } else {
             1.0
