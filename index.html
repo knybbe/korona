@@ -142,7 +142,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         <div id="err" role="alert"></div>
       </div>
     </div>
-    <div class="badge">v0.1.14 · d7f5b44</div>
+    <div class="badge">v0.1.15 · f70c1e7</div>
   </div>
   <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </main>
@@ -266,19 +266,22 @@ function syncGameSlot(){
   const physics = draft.physics || st.physics || "realistic";
   const ai = draft.ai || st.aiDifficulty || "Normal";
   const seats = Array.isArray(draft.seats) ? draft.seats : [true, false, false, false];
+  const tabletop = typeof draft.tabletop === "boolean" ? draft.tabletop : !!st.tabletopTilt;
 
   setSegActive(gameSlotRefs.modeBtns, mode);
   setSegActive(gameSlotRefs.physicsBtns, physics);
   setSegActive(gameSlotRefs.aiBtns, ai);
+  setSegActive(gameSlotRefs.tabletopBtns, tabletop ? "on" : "off");
 
   const is2p = mode === "2p";
   gameSlotRefs.seatsWrap.className = is2p ? "k-seg-2" : "k-seg-4";
   for (let i = 0; i < 4; i++) {
+    const def = gameSlotRefs.seatDefs[i];
     const btn = gameSlotRefs.seatBtns[i];
     const visible = !is2p || i < 2;
     btn.hidden = !visible;
-    const isHuman = !!seats[i];
-    btn.textContent = gameSlotRefs.seatShort[i] + ": " + (isHuman ? "You" : "AI");
+    const isHuman = !!seats[def.idx];
+    btn.textContent = def.short + ": " + (isHuman ? "You" : "AI");
     btn.classList.toggle("is-active", isHuman);
     btn.setAttribute("aria-pressed", isHuman ? "true" : "false");
   }
@@ -304,21 +307,35 @@ function mountGameSlot(container){
   const seatsTitle = document.createElement("div");
   seatsTitle.className = "ngl-setting-name";
   seatsTitle.textContent = "Players";
-  const seatShort = ["S", "N", "E", "W"];
+  const seatDefs = [
+    { idx: 0, short: "S" },
+    { idx: 2, short: "N" },
+    { idx: 1, short: "W" },
+    { idx: 3, short: "E" },
+  ];
   const seatsWrap = document.createElement("div");
   seatsWrap.className = "k-seg-2";
   seatsWrap.setAttribute("role", "group");
   seatsWrap.setAttribute("aria-label", "Players");
-  const seatBtns = seatShort.map((s, idx) => {
+  const seatBtns = seatDefs.map((def, i) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "ngl-segment-btn";
-    b.textContent = s + ": " + (idx === 0 ? "You" : "AI");
-    b.addEventListener("click", () => sendAction(2, idx));
+    b.textContent = def.short + ": " + (i === 0 ? "You" : "AI");
+    b.addEventListener("click", () => sendAction(2, def.idx));
     seatsWrap.appendChild(b);
     return b;
   });
-  modeGroup.append(seatsTitle, seatsWrap);
+
+  const tabletopTitle = document.createElement("div");
+  tabletopTitle.className = "ngl-setting-name";
+  tabletopTitle.textContent = "Tabletop 2P Tilt";
+  const tabletop = makeSegGroup([
+    { id: "off", label: "Off", onClick: () => sendAction(17, 0) },
+    { id: "on", label: "Flip Tilt (2 Humans)", onClick: () => sendAction(17, 1) },
+  ], "k-seg-2");
+  tabletop.wrap.setAttribute("aria-label", "Tabletop 2P tilt");
+  modeGroup.append(seatsTitle, seatsWrap, tabletopTitle, tabletop.wrap);
 
   const tuneGroup = document.createElement("div");
   tuneGroup.className = "ngl-group";
@@ -371,9 +388,10 @@ function mountGameSlot(container){
     modeBtns: modes.btns,
     physicsBtns: physics.btns,
     aiBtns: ai.btns,
+    tabletopBtns: tabletop.btns,
     seatsWrap,
     seatBtns,
-    seatShort,
+    seatDefs,
   };
   syncGameSlot();
 }
@@ -381,7 +399,7 @@ function mountGameSlot(container){
 const settings = createGameSettings({
   gameId: "korona",
   title: "Korona",
-  subtitle: "v0.1.14 Preview",
+  subtitle: "v0.1.15 Preview",
   actions: [
     { id: "aimLeft", label: "Aim Left", defaultCodes: ["ArrowLeft", "KeyA"] },
     { id: "aimRight", label: "Aim Right", defaultCodes: ["ArrowRight", "KeyD"] },
