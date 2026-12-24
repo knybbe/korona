@@ -17,6 +17,7 @@ use macroquad::text::{
 };
 use macroquad::texture::FilterMode;
 use macroquad::window::{screen_height, screen_width};
+use std::f32::consts::PI;
 
 pub const UI_FONT_BYTES: &[u8] = include_bytes!("fonts/ui-regular.ttf");
 
@@ -52,6 +53,7 @@ pub enum UiAction {
     CancelAim,
     ResetTips,
     DismissBanner,
+    SetTabletopTilt(bool),
 }
 
 impl UiAction {
@@ -89,6 +91,7 @@ impl UiAction {
             UiAction::CancelAim => (14, 0),
             UiAction::ResetTips => (15, 0),
             UiAction::DismissBanner => (16, 0),
+            UiAction::SetTabletopTilt(on) => (17, if on { 1 } else { 0 }),
         }
     }
 
@@ -118,6 +121,7 @@ impl UiAction {
             14 => Some(UiAction::CancelAim),
             15 => Some(UiAction::ResetTips),
             16 => Some(UiAction::DismissBanner),
+            17 => Some(UiAction::SetTabletopTilt(arg != 0)),
             _ => None,
         }
     }
@@ -405,12 +409,49 @@ impl UiSystem {
             None,
         );
 
+        let state = ctx.state;
+        let sh = screen_height();
+        let compact_landscape = sh <= 450.0 && (sw / sh.max(1.0)) > 1.35;
+
+        if state.is_tabletop_active() {
+            let side_w = ((sw - 420.0) * 0.5).clamp(176.0, 228.0);
+            let north_w = if compact_landscape {
+                side_w.min((bx0 - pad - 6.0).max(150.0))
+            } else {
+                (bx0 - pad - 6.0).max(160.0).min(460.0)
+            };
+            let south_w = if compact_landscape {
+                side_w
+            } else {
+                (sw - pad * 2.0).max(160.0).min(460.0)
+            };
+            // North stats pill at top (rotated 180 deg so North reads it right-side up across the tablet).
+            let north_pill = Rect::new(pad, pad, north_w, h);
+            self.draw_tabletop_stats_pill(
+                north_pill,
+                Seat::North,
+                state.active_seat == Seat::North,
+                true,
+                state,
+                pal,
+            );
+            // South stats pill at bottom (right-side up for South).
+            let south_pill = Rect::new(pad, sh - pad - h, south_w, h);
+            self.draw_tabletop_stats_pill(
+                south_pill,
+                Seat::South,
+                state.active_seat == Seat::South,
+                false,
+                state,
+                pal,
+            );
+            return;
+        }
+
         // Left active turn & remaining counts pill (compact width, zero overlap with right buttons).
         let avail_w = (bx0 - pad - 6.0).max(160.0).min(460.0);
         let pill = Rect::new(pad, pad, avail_w, h);
         draw_rounded_box(pill, 12.0, pal.hud_bg, Some(pal.card_border));
-
-        let state = ctx.state;
         let active_side = state.active_side();
         let active_color = state.config.mode.side_color(active_side);
 
@@ -454,6 +495,94 @@ impl UiSystem {
         // Second sub-line: highest-priority penalty/phase badge or preset/mode summary.
         let (sub_text, sub_col) = self.build_hud_subline(state, pal);
         self.draw_clamped_text(&sub_text, text_x, pill.y + 34.0, 11.0, max_text_w, sub_col);
+    }
+
+    fn draw_tabletop_stats_pill(
+        &self,
+        pill: Rect,
+        seat: Seat,
+        is_active: bool,
+        rotated_180: bool,
+        state: &MatchState,
+        pal: &Palette,
+    ) {
+        draw_rounded_box(pill, 12.0, pal.hud_bg, Some(if is_active { pal.primary } else { pal.card_border }));
+        if is_active {
+            draw_rounded_border(pill, 12.0, 1.8, pal.primary);
+        }
+
+        let side = state.config.mode.seat_side(seat);
+        let seat_color = state.config.mode.side_color(side);
+        let r = state.remaining_by_color(PieceColor::Red);
+        let b = state.remaining_by_color(PieceColor::Black);
+        let counts_str = if seat == Seat::North {
+            if pill.w < 250.0 {
+                format!("North · B:{b} R:{r}")
+            } else {
+                format!("North · Black {b} · Red {r}")
+            }
+        } else if pill.w < 250.0 {
+            format!("South · R:{r} B:{b}")
+        } else {
+            format!("South · Red {r} · Black {b}")
+        };
+
+        let (sub_text, sub_col) = self.build_tabletop_subline(state, seat, is_active, pal);
+        let max_text_w = (pill.w - 40.0).max(80.0);
+
+        if rotated_180 {
+            let disc_cx = pill.x + pill.w - 17.0;
+            let disc_cy = pill.y + pill.h * 0.5;
+            draw_mini_holed_disc(vec2(disc_cx, disc_cy), 9.5, seat_color, pal.hud_bg);
+            let text_rx = pill.x + pill.w - 33.0;
+            self.draw_clamped_text_180(&counts_str, text_rx, pill.y + pill.h - 17.0, 13.0, max_text_w, pal.text);
+            self.draw_clamped_text_180(&sub_text, text_rx, pill.y + pill.h - 34.0, 11.0, max_text_w, sub_col);
+        } else {
+            let disc_cx = pill.x + 17.0;
+            let disc_cy = pill.y + pill.h * 0.5;
+            draw_mini_holed_disc(vec2(disc_cx, disc_cy), 9.5, seat_color, pal.hud_bg);
+            let text_x = pill.x + 33.0;
+            self.draw_clamped_text(&counts_str, text_x, pill.y + 17.0, 13.0, max_text_w, pal.text);
+            self.draw_clamped_text(&sub_text, text_x, pill.y + 34.0, 11.0, max_text_w, sub_col);
+        }
+    }
+
+    fn build_tabletop_subline(
+        &self,
+        state: &MatchState,
+        seat: Seat,
+        is_active: bool,
+        pal: &Palette,
+    ) -> (String, Color) {
+        let side = state.config.mode.seat_side(seat) as usize;
+        let mut parts: Vec<String> = Vec::new();
+        let mut urgent = false;
+
+        if let Some(u_label) = state.uusinta.badge_label() {
+            parts.push(u_label.to_owned());
+            urgent = true;
+        }
+        if is_active && state.catch_up_target_turns.is_some() && state.phase != MatchPhase::GameOver {
+            parts.push("Catch-up turn".to_owned());
+            urgent = true;
+        }
+        if state.debt[side] > 0 {
+            parts.push(format!("Debt: {}", state.debt[side]));
+            urgent = true;
+        }
+        if state.is_in_teikkaus() {
+            parts.push("Teikkaus".to_owned());
+        }
+        parts.push(if is_active { "Your turn" } else { "Waiting" }.to_owned());
+
+        let col = if urgent {
+            pal.amber
+        } else if is_active {
+            pal.primary
+        } else {
+            pal.muted
+        };
+        (parts.join(" · "), col)
     }
 
     fn build_hud_subline(&self, state: &MatchState, pal: &Palette) -> (String, Color) {
@@ -513,39 +642,54 @@ impl UiSystem {
         let power = ctx.aim_power.clamp(0.0, 1.0);
         let show_power = ctx.show_power_bar && (ctx.aiming || power > 0.01);
 
+        let tabletop = state.is_tabletop_active();
+        let tabletop_north = tabletop && state.active_seat == Seat::North;
+        let tabletop_south = tabletop && state.active_seat == Seat::South;
+
         if compact_landscape {
-            // Side-tuck status + power in bottom-left corner so the square 3D board fills full height.
             let card_w = ((sw - 420.0) * 0.5).clamp(176.0, 228.0);
             let card_h = 64.0;
-            let card = Rect::new(6.0, 56.0, card_w, card_h);
+            let card_y = if tabletop_south {
+                sh - 56.0 - card_h
+            } else {
+                56.0
+            };
+            let card = Rect::new(6.0, card_y, card_w, card_h);
             draw_rounded_box(card, 12.0, pal.hud_bg, Some(pal.card_border));
 
             let text_w = card.w - 16.0;
             let row1 = banner_row1(state);
-            self.draw_clamped_text(&row1, card.x + 8.0, card.y + 20.0, 12.0, text_w, pal.text);
-            self.draw_clamped_text(status_msg, card.x + 8.0, card.y + 40.0, 11.5, text_w, if ctx.status_strip_warn { status_col } else { pal.muted });
-            if ctx.aiming {
-                if self.power_readout_anchor.is_none() {
-                    self.power_readout_anchor = Some(vec2(card.x + card.w - 24.0, card.y));
-                }
+            let msg_col = if ctx.status_strip_warn { status_col } else { pal.muted };
+            if tabletop_north {
+                self.draw_clamped_text_180(&row1, card.x + card.w - 8.0, card.y + card.h - 20.0, 12.0, text_w, pal.text);
+                self.draw_clamped_text_180(status_msg, card.x + card.w - 8.0, card.y + card.h - 40.0, 11.5, text_w, msg_col);
+            } else {
+                self.draw_clamped_text(&row1, card.x + 8.0, card.y + 20.0, 12.0, text_w, pal.text);
+                self.draw_clamped_text(status_msg, card.x + 8.0, card.y + 40.0, 11.5, text_w, msg_col);
+            }
+            if ctx.aiming && self.power_readout_anchor.is_none() {
+                self.power_readout_anchor = Some(vec2(card.x + card.w - 24.0, card.y));
             }
             if show_power {
-                draw_power_bar(
-                    Rect::new(card.x + 8.0, card.y + card.h - 10.0, card.w - 16.0, 4.5),
-                    power,
-                    pal,
-                );
+                let py = if tabletop_north { card.y + 5.5 } else { card.y + card.h - 10.0 };
+                draw_power_bar(Rect::new(card.x + 8.0, py, card.w - 16.0, 4.5), power, pal);
             }
 
+            let btn_y = if tabletop_south {
+                card.y - 6.0 - 44.0
+            } else {
+                card.y + card.h + 6.0
+            };
             if ctx.aiming {
                 let cancel_w = 92.0;
-                let r_cancel = Rect::new(6.0, 56.0 + 64.0 + 6.0, cancel_w, 44.0);
+                let r_cancel = Rect::new(6.0, btn_y, cancel_w, 44.0);
                 self.cancel_btn_rect = Some(r_cancel);
-                self.draw_pill_button(
+                self.draw_pill_button_rotated(
                     r_cancel,
                     "Cancel",
                     ctx.over_cancel,
                     false,
+                    tabletop_north,
                     ctx,
                     pal,
                     UiAction::CancelAim,
@@ -555,12 +699,13 @@ impl UiSystem {
                 );
             } else if state.is_in_teikkaus() && !state.is_molo_uusinta {
                 let skip_w = 128.0;
-                let r_skip = Rect::new(6.0, 56.0 + 64.0 + 6.0, skip_w, 44.0);
-                self.draw_pill_button(
+                let r_skip = Rect::new(6.0, btn_y, skip_w, 44.0);
+                self.draw_pill_button_rotated(
                     r_skip,
                     "Skip Teikkaus",
                     false,
                     false,
+                    tabletop_north,
                     ctx,
                     pal,
                     UiAction::SkipTeikkaus,
@@ -570,11 +715,13 @@ impl UiSystem {
                 );
             }
         } else {
-            // Compact single bottom strip (`44 px` tall).
             let max_bar_w = (sw - 12.0).min(620.0);
             let bar_x = (sw - max_bar_w) * 0.5;
-            // v0.1.6: status strip sits directly below the top HUD.
-            let bar_y = 56.0;
+            let bar_y = if tabletop_south {
+                sh - 56.0 - BANNER_H
+            } else {
+                56.0
+            };
             let has_cancel = ctx.aiming;
             let has_skip = !has_cancel && state.is_in_teikkaus() && !state.is_molo_uusinta;
             let right_btn_w = if has_cancel {
@@ -590,35 +737,47 @@ impl UiSystem {
             } else {
                 max_bar_w
             };
-            let pill = Rect::new(bar_x, bar_y, pill_w, BANNER_H);
+            let pill_x = if tabletop_north && (has_cancel || has_skip) {
+                bar_x + right_btn_w + 6.0
+            } else {
+                bar_x
+            };
+            let pill = Rect::new(pill_x, bar_y, pill_w, BANNER_H);
             draw_rounded_box(pill, 12.0, pal.hud_bg, Some(pal.card_border));
             let text_max_w = (pill.w - 20.0).max(96.0);
             let row1 = banner_row1(state);
-            self.draw_clamped_text(&row1, pill.x + 10.0, pill.y + 20.0, 13.0, text_max_w, pal.text);
-            self.draw_clamped_text(status_msg, pill.x + 10.0, pill.y + 39.0, 12.0, text_max_w, if ctx.status_strip_warn { status_col } else { pal.muted });
+            let msg_col = if ctx.status_strip_warn { status_col } else { pal.muted };
+            if tabletop_north {
+                self.draw_clamped_text_180(&row1, pill.x + pill.w - 10.0, pill.y + pill.h - 20.0, 13.0, text_max_w, pal.text);
+                self.draw_clamped_text_180(status_msg, pill.x + pill.w - 10.0, pill.y + pill.h - 39.0, 12.0, text_max_w, msg_col);
+            } else {
+                self.draw_clamped_text(&row1, pill.x + 10.0, pill.y + 20.0, 13.0, text_max_w, pal.text);
+                self.draw_clamped_text(status_msg, pill.x + 10.0, pill.y + 39.0, 12.0, text_max_w, msg_col);
+            }
 
-            if ctx.aiming {
-                if self.power_readout_anchor.is_none() {
-                    self.power_readout_anchor = Some(vec2(pill.x + pill.w - 22.0, pill.y));
-                }
+            if ctx.aiming && self.power_readout_anchor.is_none() {
+                self.power_readout_anchor = Some(vec2(pill.x + pill.w - 22.0, pill.y));
             }
 
             if show_power {
-                draw_power_bar(
-                    Rect::new(pill.x + 10.0, pill.y + pill.h - 7.0, pill.w - 20.0, 4.0),
-                    power,
-                    pal,
-                );
+                let py = if tabletop_north { pill.y + 3.0 } else { pill.y + pill.h - 7.0 };
+                draw_power_bar(Rect::new(pill.x + 10.0, py, pill.w - 20.0, 4.0), power, pal);
             }
 
+            let btn_x = if tabletop_north {
+                bar_x
+            } else {
+                pill.x + pill.w + 6.0
+            };
             if has_cancel {
-                let r_cancel = Rect::new(pill.x + pill.w + 6.0, bar_y, right_btn_w, BANNER_H);
+                let r_cancel = Rect::new(btn_x, bar_y, right_btn_w, BANNER_H);
                 self.cancel_btn_rect = Some(r_cancel);
-                self.draw_pill_button(
+                self.draw_pill_button_rotated(
                     r_cancel,
                     "Cancel",
                     ctx.over_cancel,
                     false,
+                    tabletop_north,
                     ctx,
                     pal,
                     UiAction::CancelAim,
@@ -627,17 +786,18 @@ impl UiSystem {
                     None,
                 );
             } else if has_skip {
-                let r_skip = Rect::new(pill.x + pill.w + 6.0, bar_y, right_btn_w, BANNER_H);
+                let r_skip = Rect::new(btn_x, bar_y, right_btn_w, BANNER_H);
                 let label = if sw < 400.0 {
                     "Skip"
                 } else {
                     "Skip Teikkaus"
                 };
-                self.draw_pill_button(
+                self.draw_pill_button_rotated(
                     r_skip,
                     label,
                     false,
                     false,
+                    tabletop_north,
                     ctx,
                     pal,
                     UiAction::SkipTeikkaus,
@@ -1219,8 +1379,9 @@ impl UiSystem {
         ctx: &UiContext<'_>,
         pal: &Palette,
     ) {
+        let two_human_2p = cfg.is_two_human_2p();
         self.draw_clamped_text(
-            "ROTATE TO SHOOTER",
+            if two_human_2p { "2P TABLE VIEW" } else { "ROTATE TO SHOOTER" },
             area.x + 2.0,
             area.y + 12.0,
             10.5,
@@ -1230,26 +1391,41 @@ impl UiSystem {
         let track = Rect::new(area.x, area.y + 17.0, area.w, 44.0);
         draw_rounded_box(track, 11.0, pal.track_bg, None);
         let gap = 4.0;
-        let seg_w = (track.w - gap * 3.0) / 2.0;
-        let items = [
-            (true, "On", "rotate-on", "Rotate to shooter: On"),
-            (false, "Off", "rotate-off", "Rotate to shooter: Off"),
-        ];
-        for (i, (on, label, id, a11y)) in items.iter().enumerate() {
-            let rx = track.x + gap + i as f32 * (seg_w + gap);
-            let r = Rect::new(rx, track.y + 2.0, seg_w, 40.0);
-            let hit_r = Rect::new(rx, track.y, seg_w, 44.0);
-            self.draw_segment_item(
-                r,
-                hit_r,
-                label,
-                cfg.rotate_to_shooter == *on,
-                ctx,
-                pal,
-                UiAction::SetRotateToShooter(*on),
-                id,
-                a11y,
-            );
+        if two_human_2p {
+            let seg_w = (track.w - gap * 4.0) / 3.0;
+            let items = [
+                (!cfg.tabletop_tilt && cfg.rotate_to_shooter, "Rotate", UiAction::SetRotateToShooter(true), "rotate-on", "2P table view: Rotate"),
+                (!cfg.tabletop_tilt && !cfg.rotate_to_shooter, "Fixed", UiAction::SetRotateToShooter(false), "rotate-off", "2P table view: Fixed"),
+                (cfg.tabletop_tilt, "Tabletop", UiAction::SetTabletopTilt(true), "tabletop-on", "2P table view: Tabletop tilt"),
+            ];
+            for (i, (selected, label, action, id, a11y)) in items.iter().enumerate() {
+                let rx = track.x + gap + i as f32 * (seg_w + gap);
+                let r = Rect::new(rx, track.y + 2.0, seg_w, 40.0);
+                let hit_r = Rect::new(rx, track.y, seg_w, 44.0);
+                self.draw_segment_item(r, hit_r, label, *selected, ctx, pal, *action, id, a11y);
+            }
+        } else {
+            let seg_w = (track.w - gap * 3.0) / 2.0;
+            let items = [
+                (true, "On", "rotate-on", "Rotate to shooter: On"),
+                (false, "Off", "rotate-off", "Rotate to shooter: Off"),
+            ];
+            for (i, (on, label, id, a11y)) in items.iter().enumerate() {
+                let rx = track.x + gap + i as f32 * (seg_w + gap);
+                let r = Rect::new(rx, track.y + 2.0, seg_w, 40.0);
+                let hit_r = Rect::new(rx, track.y, seg_w, 44.0);
+                self.draw_segment_item(
+                    r,
+                    hit_r,
+                    label,
+                    cfg.rotate_to_shooter == *on,
+                    ctx,
+                    pal,
+                    UiAction::SetRotateToShooter(*on),
+                    id,
+                    a11y,
+                );
+            }
         }
     }
 
@@ -1528,6 +1704,26 @@ impl UiSystem {
         a11y_label: &str,
         pressed: Option<bool>,
     ) {
+        self.draw_pill_button_rotated(
+            rect, label, primary, disabled, false, ctx, pal, action, id, a11y_label, pressed,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pill_button_rotated(
+        &mut self,
+        rect: Rect,
+        label: &str,
+        primary: bool,
+        disabled: bool,
+        rotated_180: bool,
+        ctx: &UiContext<'_>,
+        pal: &Palette,
+        action: UiAction,
+        id: &'static str,
+        a11y_label: &str,
+        pressed: Option<bool>,
+    ) {
         let hovered = !disabled && ctx.hover_pos.map(|p| rect.contains(p)).unwrap_or(false);
         let (bg, fg, border) = if primary {
             (
@@ -1548,7 +1744,11 @@ impl UiSystem {
         };
         draw_rounded_box(rect, 12.0, bg, border);
         let px = if primary { 15.0 } else { 13.5 };
-        self.draw_centered_text(label, rect, px, fg);
+        if rotated_180 {
+            self.draw_centered_text_180(label, rect, px, fg);
+        } else {
+            self.draw_centered_text(label, rect, px, fg);
+        }
         if ctx.focused_action == Some(action.to_code()) {
             draw_focus_ring(rect, pal.focus);
         }
@@ -1725,6 +1925,10 @@ impl UiSystem {
     }
 
     fn draw_raw_text(&self, text: &str, x: f32, y: f32, px: f32, color: Color) {
+        self.draw_raw_text_rotated(text, x, y, px, color, 0.0);
+    }
+
+    fn draw_raw_text_rotated(&self, text: &str, x: f32, y: f32, px: f32, color: Color, rotation: f32) {
         let (font_size, font_scale) = self.text_metrics(px);
         draw_text_ex(
             text,
@@ -1735,7 +1939,7 @@ impl UiSystem {
                 font_size,
                 font_scale,
                 font_scale_aspect: 1.0,
-                rotation: 0.0,
+                rotation,
                 color,
             },
         );
@@ -1752,6 +1956,28 @@ impl UiSystem {
     ) {
         let (s, final_px) = self.fit_string(text, px, (px - 2.5).max(9.5), max_w);
         self.draw_raw_text(&s, x, baseline_y, final_px, color);
+    }
+
+    fn draw_clamped_text_180(
+        &self,
+        text: &str,
+        right_x: f32,
+        baseline_y: f32,
+        px: f32,
+        max_w: f32,
+        color: Color,
+    ) {
+        let (s, final_px) = self.fit_string(text, px, (px - 2.5).max(9.5), max_w);
+        self.draw_raw_text_rotated(&s, right_x, baseline_y, final_px, color, PI);
+    }
+
+    fn draw_centered_text_180(&self, text: &str, rect: Rect, px: f32, color: Color) {
+        let max_w = (rect.w - 8.0).max(12.0);
+        let (s, final_px) = self.fit_string(text, px, (px - 3.0).max(9.5), max_w);
+        let (w, ascent) = self.measure(&s, final_px);
+        let x = rect.x + (rect.w + w) * 0.5;
+        let y = rect.y + (rect.h - ascent) * 0.5;
+        self.draw_raw_text_rotated(&s, x, y, final_px, color, PI);
     }
 
     fn draw_right_text(&self, text: &str, right_x: f32, baseline_y: f32, px: f32, color: Color) {

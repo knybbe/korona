@@ -1,4 +1,4 @@
-//! Korona (v0.1.14 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.15 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
@@ -203,7 +203,7 @@ impl App {
         let debug_enabled = platform::query_int("debug") == Some(1);
 
         let mut cam = BoardCamera::default();
-        cam.snap_to_seat(state.camera_target_seat());
+        cam.snap_to_seat_with_tilt(state.camera_target_seat(), state.camera_tilt_sign());
 
         Self {
             state,
@@ -369,7 +369,7 @@ impl App {
         } else {
             &self.state.config
         };
-        cfg.humans_on_multiple_sides() && cfg.rotate_to_shooter
+        cfg.tabletop_active() || (cfg.humans_on_multiple_sides() && cfg.rotate_to_shooter)
     }
 
     fn active_camera_seat(&self) -> rules::Seat {
@@ -377,6 +377,14 @@ impl App {
             self.draft_config.camera_target_seat(self.state.active_seat)
         } else {
             self.state.camera_target_seat()
+        }
+    }
+
+    fn active_camera_tilt(&self) -> f32 {
+        if !self.match_started && self.overlay == Overlay::Setup {
+            self.draft_config.camera_tilt_sign(self.state.active_seat)
+        } else {
+            self.state.camera_tilt_sign()
         }
     }
 
@@ -390,7 +398,7 @@ impl App {
                     // Preview the selected mode's rack live on the 3D board behind Setup!
                     if !self.match_started {
                         self.state = MatchState::new(self.draft_config.clone());
-                        self.cam.snap_to_seat(self.state.camera_target_seat());
+                        self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
                     }
                 }
             }
@@ -400,12 +408,23 @@ impl App {
                 save_prefs(&self.draft_config, self.audio.muted);
                 if !self.match_started {
                     self.state.config = self.draft_config.clone();
-                    self.cam.snap_to_seat(self.state.camera_target_seat());
+                    self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
                 }
             }
             UiAction::SetRotateToShooter(on) => {
                 self.draft_config.rotate_to_shooter = on;
+                self.draft_config.tabletop_tilt = false;
+                self.state.config.rotate_to_shooter = on;
+                self.state.config.tabletop_tilt = false;
                 save_prefs(&self.draft_config, self.audio.muted);
+            }
+            UiAction::SetTabletopTilt(on) => {
+                self.draft_config.tabletop_tilt = on;
+                self.state.config.tabletop_tilt = on;
+                save_prefs(&self.draft_config, self.audio.muted);
+                if reduced_motion {
+                    self.cam.snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
+                }
             }
             UiAction::SetAi(diff) => {
                 self.draft_config.ai_difficulty = diff;
@@ -425,7 +444,7 @@ impl App {
                 self.observed_turn_sig =
                     (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX);
                 self.cancel_aim();
-                self.cam.snap_to_seat(self.state.camera_target_seat());
+                self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
             }
             UiAction::PlayAgain => {
                 self.state = MatchState::new(self.state.config.clone());
@@ -436,7 +455,7 @@ impl App {
                 self.observed_turn_sig =
                     (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX);
                 self.cancel_aim();
-                self.cam.snap_to_seat(self.state.camera_target_seat());
+                self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
             }
             UiAction::OpenRules => {
                 self.rules_from_setup = self.overlay == Overlay::Setup;
@@ -479,7 +498,7 @@ impl App {
                 self.cancel_aim();
                 self.state.skip_teikkaus();
                 if reduced_motion || !self.camera_should_rotate() {
-                    self.cam.snap_to_seat(self.state.camera_target_seat());
+                    self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
                 }
             }
             UiAction::KeyboardShoot => {
@@ -514,7 +533,7 @@ impl App {
                     self.pending_ai = None;
                     self.cancel_aim();
                     self.state.skip_teikkaus();
-                    self.cam.snap_to_seat(self.state.camera_target_seat());
+                    self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
                 }
                 DebugCmd::MoveMolo { norm_x } => {
                     if self.state.has_active_banner() {
@@ -1099,9 +1118,17 @@ impl App {
         push_json_str(&mut s, self.state.config.mode.id_str());
         s.push_str(",\"aiDifficulty\":");
         push_json_str(&mut s, self.state.config.ai_difficulty.label());
+        let (b_top_w, b_bot_w, b_min_y, b_max_y) = self
+            .cam
+            .board_screen_bounds_for_viewport(screen_width(), screen_height());
+        let b_mid_y = 0.5 * (b_min_y + b_max_y);
         s.push_str(&format!(
-            ",\"rotateToShooter\":{},\"cameraAngle\":{cam_deg:.1},\"shotCount\":{},\"moloNormX\":{:.4},\"moloPos\":[{:.4},{:.4}]",
+            ",\"rotateToShooter\":{},\"tabletopTilt\":{},\"tabletopActive\":{},\"cameraAngle\":{cam_deg:.1},\"cameraTilt\":{:.3},\"boardBounds\":{{\"topWidth\":{b_top_w:.1},\"bottomWidth\":{b_bot_w:.1},\"minY\":{b_min_y:.1},\"maxY\":{b_max_y:.1},\"centerY\":{b_mid_y:.1},\"screenH\":{:.1}}},\"shotCount\":{},\"moloNormX\":{:.4},\"moloPos\":[{:.4},{:.4}]",
             self.state.config.rotate_to_shooter,
+            self.state.config.tabletop_tilt,
+            self.state.is_tabletop_active(),
+            self.cam.tilt_sign(),
+            screen_height(),
             self.state.shot_count,
             self.state.molo_norm_x,
             mpos.x,
@@ -1131,8 +1158,9 @@ impl App {
         s.push_str(",\"ai\":");
         push_json_str(&mut s, self.draft_config.ai_difficulty.label());
         s.push_str(&format!(
-            ",\"rotate\":{},\"seats\":[{},{},{},{}]}}",
+            ",\"rotate\":{},\"tabletop\":{},\"seats\":[{},{},{},{}]}}",
             self.draft_config.rotate_to_shooter,
+            self.draft_config.tabletop_tilt,
             self.draft_config.seat_human[0],
             self.draft_config.seat_human[1],
             self.draft_config.seat_human[2],
@@ -1222,6 +1250,9 @@ fn load_prefs() -> (MatchConfig, bool) {
                 "rotate" => {
                     cfg.rotate_to_shooter = v.trim() != "0";
                 }
+                "tabletop" => {
+                    cfg.tabletop_tilt = v.trim() == "1";
+                }
                 "muted" => {
                     muted = v.trim() == "1";
                 }
@@ -1234,11 +1265,12 @@ fn load_prefs() -> (MatchConfig, bool) {
 
 fn save_prefs(cfg: &MatchConfig, muted: bool) {
     let data = format!(
-        "mode={}\nai={}\nphysics={}\nrotate={}\nmuted={}\n",
+        "mode={}\nai={}\nphysics={}\nrotate={}\ntabletop={}\nmuted={}\n",
         cfg.mode.id_str(),
         cfg.ai_difficulty.label(),
         cfg.physics_preset.id_str(),
         if cfg.rotate_to_shooter { 1 } else { 0 },
+        if cfg.tabletop_tilt { 1 } else { 0 },
         if muted { 1 } else { 0 }
     );
     platform::store_set(PREFS_KEY, &data);
@@ -1289,7 +1321,7 @@ async fn main() {
 
         // 3. Update 3D camera: fixed on human's side unless multi-side pass-and-play with Rotate On.
         let snap_cam = reduced_motion || !app.camera_should_rotate();
-        app.cam.update(app.active_camera_seat(), snap_cam, dt);
+        app.cam.update_with_tilt(app.active_camera_seat(), app.active_camera_tilt(), snap_cam, dt);
 
         // 4. Render 3D birch board, discs, molo, aim guide, and tapered cue stick.
         let (stick_power, stick_clamped, over_cancel, pointer_aiming) = match &app.gesture {

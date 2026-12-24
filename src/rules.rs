@@ -477,6 +477,7 @@ pub struct MatchConfig {
     pub ai_difficulty: AiDifficulty,
     pub physics_preset: PhysicsPreset,
     pub rotate_to_shooter: bool,
+    pub tabletop_tilt: bool,
 }
 
 impl Default for MatchConfig {
@@ -488,6 +489,7 @@ impl Default for MatchConfig {
             ai_difficulty: AiDifficulty::Normal,
             physics_preset: PhysicsPreset::Realistic,
             rotate_to_shooter: true,
+            tabletop_tilt: false,
         }
     }
 }
@@ -531,12 +533,38 @@ impl MatchConfig {
         side_mask.count_ones() >= 2
     }
 
+    /// True when 2-Player mode has two human players (South and North).
+    pub fn is_two_human_2p(&self) -> bool {
+        self.mode == GameMode::TwoPlayer
+            && self.is_human(Seat::South)
+            && self.is_human(Seat::North)
+    }
+
+    /// True when opposite-side Tabletop 2P tilt and dual-side stats are active.
+    pub fn tabletop_active(&self) -> bool {
+        self.tabletop_tilt && self.is_two_human_2p()
+    }
+
+    /// Perspective tilt sign: `+1.0` tilts toward the bottom (South),
+    /// `-1.0` tilts toward the top (North) in Tabletop 2P mode on North's turn.
+    pub fn camera_tilt_sign(&self, active_seat: Seat) -> f32 {
+        if self.tabletop_active() && active_seat == Seat::North {
+            -1.0
+        } else {
+            1.0
+        }
+    }
+
     /// Determine which seat the 3D camera should face.
+    /// - In Tabletop 2P mode, keeps South at the bottom and North at the top (no 180-deg yaw)
+    ///   while flipping the perspective tilt via `camera_tilt_sign`.
     /// - Fixed on the human's side whenever all humans are on one side/team (including AI turns).
     /// - In multi-side pass-and-play, eases to `active_seat` when `rotate_to_shooter` is On,
     ///   or stays fixed on the first human's seat when Off.
     pub fn camera_target_seat(&self, active_seat: Seat) -> Seat {
-        if self.humans_on_multiple_sides() && self.rotate_to_shooter {
+        if self.tabletop_active() {
+            Seat::South
+        } else if self.humans_on_multiple_sides() && self.rotate_to_shooter {
             active_seat
         } else {
             self.first_human_seat().unwrap_or(Seat::South)
@@ -1230,6 +1258,14 @@ impl MatchState {
 
     pub fn camera_target_seat(&self) -> Seat {
         self.config.camera_target_seat(self.active_seat)
+    }
+
+    pub fn camera_tilt_sign(&self) -> f32 {
+        self.config.camera_tilt_sign(self.active_seat)
+    }
+
+    pub fn is_tabletop_active(&self) -> bool {
+        self.config.tabletop_active()
     }
 
     fn snapshot_pre_shot_pimea(&mut self) {

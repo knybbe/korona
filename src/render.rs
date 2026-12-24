@@ -83,6 +83,7 @@ fn shade_normal(base: Color, normal: Vec3, ambient: f32, diffuse: f32, spec_boos
 #[derive(Debug)]
 pub struct BoardCamera {
     current_yaw: f32,
+    current_tilt: f32,
     pub camera3d: Camera3D,
 }
 
@@ -90,27 +91,48 @@ impl Default for BoardCamera {
     fn default() -> Self {
         let mut s = Self {
             current_yaw: 0.0,
+            current_tilt: 1.0,
             camera3d: Camera3D::default(),
         };
-        s.rebuild_camera_for_viewport(Seat::South, true, 0.0, 1100.0, 780.0);
+        s.rebuild_camera_for_viewport_with_tilt(Seat::South, 1.0, true, 0.0, 1100.0, 780.0);
         s
     }
 }
 
 impl BoardCamera {
-    pub fn update(&mut self, target_seat: Seat, snap: bool, dt: f32) {
-        self.rebuild_camera_for_viewport(target_seat, snap, dt, screen_width(), screen_height());
+    pub fn update_with_tilt(&mut self, target_seat: Seat, target_tilt: f32, snap: bool, dt: f32) {
+        self.rebuild_camera_for_viewport_with_tilt(
+            target_seat,
+            target_tilt,
+            snap,
+            dt,
+            screen_width(),
+            screen_height(),
+        );
     }
 
-    pub fn snap_to_seat(&mut self, seat: Seat) {
+    pub fn snap_to_seat_with_tilt(&mut self, seat: Seat, target_tilt: f32) {
         self.current_yaw = -seat.camera_angle_deg().to_radians();
-        self.rebuild_camera_for_viewport(seat, true, 0.0, screen_width(), screen_height());
+        self.current_tilt = target_tilt.clamp(-1.0, 1.0);
+        self.rebuild_camera_for_viewport_with_tilt(
+            seat,
+            self.current_tilt,
+            true,
+            0.0,
+            screen_width(),
+            screen_height(),
+        );
     }
 
     pub fn angle_deg(&self) -> f32 {
         (-self.current_yaw.to_degrees()).rem_euclid(360.0)
     }
 
+    pub fn tilt_sign(&self) -> f32 {
+        self.current_tilt
+    }
+
+    #[cfg(test)]
     pub fn rebuild_camera_for_viewport(
         &mut self,
         target_seat: Seat,
@@ -119,9 +141,23 @@ impl BoardCamera {
         raw_sw: f32,
         raw_sh: f32,
     ) {
+        self.rebuild_camera_for_viewport_with_tilt(target_seat, 1.0, snap, dt, raw_sw, raw_sh);
+    }
+
+    pub fn rebuild_camera_for_viewport_with_tilt(
+        &mut self,
+        target_seat: Seat,
+        target_tilt: f32,
+        snap: bool,
+        dt: f32,
+        raw_sw: f32,
+        raw_sh: f32,
+    ) {
         let target_yaw = -target_seat.camera_angle_deg().to_radians();
+        let target_tilt = target_tilt.clamp(-1.0, 1.0);
         if snap {
             self.current_yaw = target_yaw;
+            self.current_tilt = target_tilt;
         } else {
             let mut diff = (target_yaw - self.current_yaw).rem_euclid(TAU);
             if diff >= PI - 1e-5 {
@@ -133,6 +169,14 @@ impl BoardCamera {
                 let alpha = 1.0 - (-8.5 * dt.clamp(0.0, 0.1)).exp();
                 self.current_yaw += diff * alpha;
             }
+
+            let tdiff = target_tilt - self.current_tilt;
+            if tdiff.abs() < 0.0006 {
+                self.current_tilt = target_tilt;
+            } else {
+                let alpha = 1.0 - (-9.5 * dt.clamp(0.0, 0.1)).exp();
+                self.current_tilt += tdiff * alpha;
+            }
         }
 
         let sw = raw_sw.max(240.0);
@@ -140,9 +184,10 @@ impl BoardCamera {
         let aspect = sw / sh;
         let compact_landscape = sh <= 450.0 && aspect > 1.35;
 
-        let top_pad = if compact_landscape { 48.0 } else { 116.0 };
-        let bot_pad = if compact_landscape { 32.0 } else { 12.0 };
-        let usable_v = ((sh - top_pad - bot_pad) / sh).clamp(0.45, 0.92);
+        // Symmetric vertical padding keeps the board strictly centered vertically across all modes
+        // and leaves balanced clearance for single-side or dual-side Tabletop 2P HUD bars.
+        let sym_pad = if compact_landscape { 24.0 } else { 116.0 };
+        let usable_v = ((sh - 2.0 * sym_pad) / sh).clamp(0.45, 0.92);
 
         let elev_deg = if aspect < 0.65 {
             64.0_f32
@@ -151,12 +196,12 @@ impl BoardCamera {
         } else {
             55.0_f32
         };
-        let elev = elev_deg.to_radians();
+        let polar = (90.0_f32 - elev_deg).to_radians() * self.current_tilt;
         let fovy = 36.0_f32.to_radians();
         let tan_half = (fovy * 0.5).tan();
 
         // Ensure full 91.44 cm outer board + rails + active cue draw-back fit without clipping.
-        let d_vert = 0.53 / (tan_half * usable_v * 0.90) + 0.25;
+        let d_vert = 0.555 / (tan_half * usable_v * 0.88) + 0.25;
         // Portrait phones are width-bound: keep full board + full-pull angled stick unclipped on 360x780.
         let d_horiz = if aspect < 0.65 {
             0.555 / (tan_half * aspect * 0.96) + 0.08
@@ -165,28 +210,68 @@ impl BoardCamera {
         };
         let dist = d_vert.max(d_horiz);
 
-        // Offset target slightly so the board + shooter's cue stick sit centered between HUD bars.
-        let vertical_bias = ((top_pad - bot_pad) / sh) * dist * tan_half * 0.85;
-        let near_bias = 0.040 + vertical_bias;
         let out_dir = vec3(self.current_yaw.sin(), 0.0, self.current_yaw.cos());
-        let target = out_dir * near_bias + vec3(0.0, -0.004, 0.0);
+        let up_dir = -out_dir;
+        let cam_offset = out_dir * (dist * polar.sin()) + vec3(0.0, dist * polar.cos(), 0.0);
 
-        let horiz_r = dist * elev.cos();
-        let cam_y = dist * elev.sin();
-        let position = target + out_dir * horiz_r + vec3(0.0, cam_y, 0.0);
+        let outer_half = HALF_PLAY + RAIL_THICKNESS;
+        let corners = [
+            board_to_world3(vec2(-outer_half, -outer_half), RAIL_HEIGHT * 0.5),
+            board_to_world3(vec2(outer_half, -outer_half), RAIL_HEIGHT * 0.5),
+            board_to_world3(vec2(-outer_half, outer_half), RAIL_HEIGHT * 0.5),
+            board_to_world3(vec2(outer_half, outer_half), RAIL_HEIGHT * 0.5),
+        ];
 
-        self.camera3d = Camera3D {
-            position,
-            target,
-            up: vec3(0.0, 1.0, 0.0),
-            fovy,
-            aspect: Some(aspect),
-            projection: Projection::Perspective,
-            render_target: None,
-            viewport: None,
-            z_near: 0.12,
-            z_far: 20.0,
-        };
+        // Iteratively solve target shift along up_dir so the projected outer board is strictly
+        // centered vertically at sh * 0.5 (compensating perspective foreshortening for both tilts).
+        let mut center_shift = 0.0_f32;
+        for _ in 0..3 {
+            let target = up_dir * center_shift + vec3(0.0, -0.004, 0.0);
+            let position = target + cam_offset;
+            self.camera3d = Camera3D {
+                position,
+                target,
+                up: up_dir,
+                fovy,
+                aspect: Some(aspect),
+                projection: Projection::Perspective,
+                render_target: None,
+                viewport: None,
+                z_near: 0.12,
+                z_far: 20.0,
+            };
+            let mut min_y = f32::INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for c in corners {
+                let py = self.world3_to_screen_for_viewport(c, sw, sh).y;
+                min_y = min_y.min(py);
+                max_y = max_y.max(py);
+            }
+            let span_y = (max_y - min_y).max(1.0);
+            let err_y = 0.5 * (min_y + max_y) - sh * 0.5;
+            if err_y.abs() < 0.02 {
+                break;
+            }
+            center_shift -= (err_y / span_y) * (2.0 * outer_half);
+        }
+    }
+
+    /// Projected screen-space metrics of the outer board frame:
+    /// `(top_width_px, bottom_width_px, min_y_px, max_y_px)`.
+    pub fn board_screen_bounds_for_viewport(&self, raw_sw: f32, raw_sh: f32) -> (f32, f32, f32, f32) {
+        let sw = raw_sw.max(1.0);
+        let sh = raw_sh.max(1.0);
+        let outer = HALF_PLAY + RAIL_THICKNESS;
+        let h = RAIL_HEIGHT * 0.5;
+        let nw = self.board_to_screen_for_viewport(vec2(-outer, outer), h, sw, sh);
+        let ne = self.board_to_screen_for_viewport(vec2(outer, outer), h, sw, sh);
+        let sw_c = self.board_to_screen_for_viewport(vec2(-outer, -outer), h, sw, sh);
+        let se = self.board_to_screen_for_viewport(vec2(outer, -outer), h, sw, sh);
+        let top_w = (ne.x - nw.x).abs();
+        let bot_w = (se.x - sw_c.x).abs();
+        let min_y = nw.y.min(ne.y).min(sw_c.y).min(se.y);
+        let max_y = nw.y.max(ne.y).max(sw_c.y).max(se.y);
+        (top_w, bot_w, min_y, max_y)
     }
 
     fn view_proj_matrix(&self, sw: f32, sh: f32) -> Mat4 {
@@ -1649,5 +1734,201 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn tabletop_tilt_roundtrip_and_perspective_flip() {
+        let mut cam = BoardCamera::default();
+        let viewports = [
+            (360.0_f32, 800.0_f32),
+            (412.0, 915.0),
+            (844.0, 390.0),
+            (820.0, 1180.0),
+            (1440.0, 900.0),
+        ];
+        let sample_pts = [
+            vec2(0.0, 0.0),
+            vec2(-0.35, -0.35),
+            vec2(0.35, -0.35),
+            vec2(-0.35, 0.35),
+            vec2(0.35, 0.35),
+            vec2(0.18, -BASELINE_OFFSET),
+            vec2(-0.18, BASELINE_OFFSET),
+        ];
+
+        for (sw, sh) in viewports {
+            // South tilt (+1.0): bottom (South) edge wider than top (North) edge
+            cam.rebuild_camera_for_viewport_with_tilt(Seat::South, 1.0, true, 0.0, sw, sh);
+            let (top_s, bot_s, _, _) = cam.board_screen_bounds_for_viewport(sw, sh);
+            assert!(
+                bot_s > top_s + 10.0,
+                "South tilt should make bottom wider than top on {sw}x{sh}: top={top_s:.1}, bot={bot_s:.1}"
+            );
+            for p in sample_pts {
+                let s = cam.board_to_screen_for_viewport(p, MOLO_HEIGHT * 0.5, sw, sh);
+                let back = cam
+                    .screen_to_board_for_viewport(s, MOLO_HEIGHT * 0.5, sw, sh)
+                    .expect("south tilt unproject");
+                assert!(
+                    p.distance(back) < 1e-4,
+                    "South tilt round-trip failed for {p:?}: got {back:?}"
+                );
+            }
+
+            // North tilt (-1.0): top (North) edge wider than bottom (South) edge, North still at top of screen
+            cam.rebuild_camera_for_viewport_with_tilt(Seat::South, -1.0, true, 0.0, sw, sh);
+            let (top_n, bot_n, _, _) = cam.board_screen_bounds_for_viewport(sw, sh);
+            assert!(
+                top_n > bot_n + 10.0,
+                "North tilt should make top wider than bottom on {sw}x{sh}: top={top_n:.1}, bot={bot_n:.1}"
+            );
+            let north_pt = cam.board_to_screen_for_viewport(vec2(0.0, BASELINE_OFFSET), 0.0, sw, sh);
+            let south_pt = cam.board_to_screen_for_viewport(vec2(0.0, -BASELINE_OFFSET), 0.0, sw, sh);
+            assert!(
+                north_pt.y < south_pt.y,
+                "North must remain at top of screen in Tabletop mode on {sw}x{sh}: north_y={}, south_y={}",
+                north_pt.y, south_pt.y
+            );
+            for p in sample_pts {
+                let s = cam.board_to_screen_for_viewport(p, MOLO_HEIGHT * 0.5, sw, sh);
+                let back = cam
+                    .screen_to_board_for_viewport(s, MOLO_HEIGHT * 0.5, sw, sh)
+                    .expect("north tilt unproject");
+                assert!(
+                    p.distance(back) < 1e-4,
+                    "North tilt round-trip failed for {p:?}: got {back:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn board_centered_vertically_for_all_modes_and_viewports() {
+        use crate::rules::GameMode;
+
+        let configs = [
+            ("2P vs AI", MatchConfig::default(), Seat::South),
+            (
+                "2P Tabletop South",
+                MatchConfig {
+                    mode: GameMode::TwoPlayer,
+                    seat_human: [true, false, true, false],
+                    tabletop_tilt: true,
+                    ..MatchConfig::default()
+                },
+                Seat::South,
+            ),
+            (
+                "2P Tabletop North",
+                MatchConfig {
+                    mode: GameMode::TwoPlayer,
+                    seat_human: [true, false, true, false],
+                    tabletop_tilt: true,
+                    ..MatchConfig::default()
+                },
+                Seat::North,
+            ),
+            (
+                "4P Partners",
+                MatchConfig {
+                    mode: GameMode::FourPartners,
+                    ..MatchConfig::default()
+                },
+                Seat::South,
+            ),
+            (
+                "4P FFA West",
+                MatchConfig {
+                    mode: GameMode::FourFfa,
+                    seat_human: [false, true, false, false],
+                    ..MatchConfig::default()
+                },
+                Seat::West,
+            ),
+        ];
+
+        let viewports = [
+            (360.0_f32, 800.0_f32),
+            (412.0, 915.0),
+            (844.0, 390.0),
+            (820.0, 1180.0),
+            (1440.0, 900.0),
+        ];
+
+        let mut cam = BoardCamera::default();
+        for (name, cfg, active_seat) in configs {
+            let target_seat = cfg.camera_target_seat(active_seat);
+            let target_tilt = cfg.camera_tilt_sign(active_seat);
+            for (sw, sh) in viewports {
+                cam.rebuild_camera_for_viewport_with_tilt(target_seat, target_tilt, true, 0.0, sw, sh);
+                let (_tw, _bw, min_y, max_y) = cam.board_screen_bounds_for_viewport(sw, sh);
+                let mid_y = 0.5 * (min_y + max_y);
+                let err = (mid_y - sh * 0.5).abs();
+                assert!(
+                    err <= 2.0,
+                    "Board not vertically centered for {name} on {sw}x{sh}: mid_y={mid_y:.2}, sh/2={:.2}, err={err:.2}",
+                    sh * 0.5
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tabletop_north_aim_pullback_and_push_cancel_geometry() {
+        use crate::rules::{clamp_aim_from_pull_local, push_cancel_state, GameMode, PushCancel};
+
+        let cfg = MatchConfig {
+            mode: GameMode::TwoPlayer,
+            seat_human: [true, false, true, false],
+            tabletop_tilt: true,
+            ..MatchConfig::default()
+        };
+        let mut state = MatchState::new(cfg);
+        state.skip_teikkaus();
+        // Force North's turn on North baseline
+        state.active_seat = Seat::North;
+        state.place_molo_norm(0.0);
+
+        let (sw, sh) = (820.0_f32, 1180.0_f32);
+        let mut cam = BoardCamera::default();
+        cam.rebuild_camera_for_viewport_with_tilt(
+            state.camera_target_seat(),
+            state.camera_tilt_sign(),
+            true,
+            0.0,
+            sw,
+            sh,
+        );
+
+        let molo_w = state.world.molo.pos;
+        let molo_s = cam.board_to_screen_for_viewport(molo_w, MOLO_HEIGHT * 0.5, sw, sh);
+        // Forward from North's seat points downward on screen (+Y in screen coords)
+        let ahead_w = Seat::North.local_to_world(Seat::North.world_to_local(molo_w) + vec2(0.0, 0.1));
+        let ahead_s = cam.board_to_screen_for_viewport(ahead_w, MOLO_HEIGHT * 0.5, sw, sh);
+        let fwd = (ahead_s - molo_s).normalize();
+        assert!(fwd.y > 0.9, "North forward on screen must point downward (+y), got {fwd:?}");
+
+        // Cue stick butt must be ABOVE the molo (smaller screen Y, pointing toward North player)
+        let (tip3, butt3) = cue_stick_world_endpoints(&state, 0.0, 0.8, true, 0.0);
+        let tip_s = cam.world3_to_screen_for_viewport(tip3, sw, sh);
+        let butt_s = cam.world3_to_screen_for_viewport(butt3, sw, sh);
+        assert!(
+            butt_s.y < tip_s.y && tip_s.y < molo_s.y,
+            "North stick should extend upward toward top edge: butt_y={}, tip_y={}, molo_y={}",
+            butt_s.y, tip_s.y, molo_s.y
+        );
+
+        // Pulling UPWARD (away from board) aims straight ahead (0 deg) and does NOT cancel
+        let pull_up_screen = molo_s + vec2(0.0, -90.0);
+        let pull_world = cam
+            .screen_to_board_for_viewport(pull_up_screen, MOLO_HEIGHT * 0.5, sw, sh)
+            .unwrap();
+        let pull_local = Seat::North.world_to_local(molo_w) - Seat::North.world_to_local(pull_world);
+        let (ang, clamped) = clamp_aim_from_pull_local(pull_local, 0.0);
+        assert!(ang.abs() < 1.0 && !clamped, "Pulling straight up should aim 0 deg, got {ang}");
+        assert_eq!(push_cancel_state(vec2(0.0, -90.0), fwd, 120.0), PushCancel::None);
+
+        // Pushing DOWNWARD (into the board, past -100%) triggers PushCancel::Reset
+        assert_eq!(push_cancel_state(vec2(0.0, 140.0), fwd, 120.0), PushCancel::Reset);
     }
 }
