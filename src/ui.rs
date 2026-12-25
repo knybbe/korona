@@ -55,6 +55,7 @@ pub enum UiAction {
     DismissBanner,
     SetTabletopTilt(bool),
     SetOrthoView(bool),
+    SetTipsDone(bool),
 }
 
 impl UiAction {
@@ -94,6 +95,7 @@ impl UiAction {
             UiAction::DismissBanner => (16, 0),
             UiAction::SetTabletopTilt(on) => (17, if on { 1 } else { 0 }),
             UiAction::SetOrthoView(on) => (18, if on { 1 } else { 0 }),
+            UiAction::SetTipsDone(done) => (19, if done { 1 } else { 0 }),
         }
     }
 
@@ -125,6 +127,7 @@ impl UiAction {
             16 => Some(UiAction::DismissBanner),
             17 => Some(UiAction::SetTabletopTilt(arg != 0)),
             18 => Some(UiAction::SetOrthoView(arg != 0)),
+            19 => Some(UiAction::SetTipsDone(arg != 0)),
             _ => None,
         }
     }
@@ -368,11 +371,11 @@ impl UiSystem {
         let gap = 4.0;
         let right_total = btn_w * 3.0 + gap * 2.0;
 
-        // Right icon buttons: Rules (`?`), Mute (speaker), New (refresh arrow).
+        // Right icon buttons: Rules (`?`), Mute (speaker), Settings (gear).
         let bx0 = sw - pad - right_total;
         let r_rules = Rect::new(bx0, pad, btn_w, h);
         let r_mute = Rect::new(bx0 + btn_w + gap, pad, btn_w, h);
-        let r_new = Rect::new(bx0 + (btn_w + gap) * 2.0, pad, btn_w, h);
+        let r_settings = Rect::new(bx0 + (btn_w + gap) * 2.0, pad, btn_w, h);
 
         self.draw_icon_button(
             r_rules,
@@ -401,14 +404,14 @@ impl UiSystem {
             Some(ctx.muted),
         );
         self.draw_icon_button(
-            r_new,
-            IconKind::Refresh,
+            r_settings,
+            IconKind::Settings,
             modal_open,
             ctx,
             pal,
             UiAction::OpenSetup,
-            "hud-new",
-            "New game setup (N)",
+            "hud-settings",
+            "Settings (N or Esc)",
             None,
         );
 
@@ -1786,7 +1789,7 @@ impl UiSystem {
         match icon {
             IconKind::Question => self.draw_centered_text("?", rect, 16.0, pal.text),
             IconKind::Speaker { muted } => draw_speaker_icon(c, muted, pal.text, pal.amber),
-            IconKind::Refresh => draw_refresh_icon(c, pal.text),
+            IconKind::Settings => draw_settings_icon(c, pal.text, bg),
         }
 
         if ctx.focused_action == Some(action.to_code()) {
@@ -2016,7 +2019,7 @@ impl UiSystem {
 enum IconKind {
     Question,
     Speaker { muted: bool },
-    Refresh,
+    Settings,
 }
 
 fn draw_speaker_icon(c: Vec2, muted: bool, fg: Color, warn: Color) {
@@ -2046,31 +2049,25 @@ fn draw_speaker_icon(c: Vec2, muted: bool, fg: Color, warn: Color) {
     }
 }
 
-fn draw_refresh_icon(c: Vec2, fg: Color) {
-    let r = 7.2_f32;
-    let segs = 14usize;
-    let start = -0.35_f32;
-    let span = 4.85_f32;
-    for i in 0..segs {
-        let a0 = start + span * (i as f32 / segs as f32);
-        let a1 = start + span * ((i + 1) as f32 / segs as f32);
-        draw_line(
-            c.x + r * a0.cos(),
-            c.y + r * a0.sin(),
-            c.x + r * a1.cos(),
-            c.y + r * a1.sin(),
-            2.0,
-            fg,
-        );
+fn draw_settings_icon(c: Vec2, fg: Color, hole_bg: Color) {
+    // Crisp 8-tooth vector gear icon matching speaker and `?` stroke weight.
+    let tooth_count = 8usize;
+    let outer_r = 9.2_f32;
+    let base_r = 6.6_f32;
+    let half_w = 1.9_f32;
+    for i in 0..tooth_count {
+        let a = (i as f32) * (PI * 2.0 / tooth_count as f32);
+        let dir = vec2(a.cos(), a.sin());
+        let perp = vec2(-dir.y, dir.x) * half_w;
+        let p0 = c + dir * (base_r - 1.2) + perp;
+        let p1 = c + dir * (base_r - 1.2) - perp;
+        let p2 = c + dir * outer_r - perp * 0.78;
+        let p3 = c + dir * outer_r + perp * 0.78;
+        draw_triangle(p0, p1, p2, fg);
+        draw_triangle(p0, p2, p3, fg);
     }
-    let end_a = start + span;
-    let tip = vec2(c.x + r * end_a.cos(), c.y + r * end_a.sin());
-    draw_triangle(
-        tip + vec2(3.5, -1.5),
-        tip + vec2(-3.2, -3.5),
-        tip + vec2(-1.8, 3.4),
-        fg,
-    );
+    draw_circle(c.x, c.y, base_r, fg);
+    draw_circle(c.x, c.y, 2.9, hole_bg);
 }
 
 fn draw_mini_holed_disc(center: Vec2, r: f32, color: PieceColor, hole_bg: Color) {

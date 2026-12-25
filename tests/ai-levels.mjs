@@ -114,29 +114,32 @@ const LEVELS = ["Easy", "Casual", "Normal", "Hard", "Expert"];
     try {
       await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
       const badge = await page.locator(".badge").textContent().catch(() => "");
-      if (!badge.includes("v0.1.16")) errors.push("badge " + badge);
+      if (!badge.includes("v0.1.17")) errors.push("badge " + badge);
       await waitReady(page);
       const s0 = await getState(page);
       if ((s0.draft || {}).ai !== "Normal") errors.push("default not Normal: " + JSON.stringify(s0.draft));
-      await page.screenshot({ path: path.join(OUT, pre + "-lobby-normal.png") });
-      const ids = await page.evaluate(() => Array.from(document.querySelectorAll("#a11y-controls button")).map(b => b.textContent));
-      for (const L of LEVELS) if (!ids.includes("AI: " + L)) errors.push("missing a11y AI: " + L);
-      for (const L of LEVELS) {
-        await clickA11y(page, new RegExp("^AI: " + L + "$"));
-        const st = await getState(page);
-        if ((st.draft || {}).ai !== L) errors.push("tap " + L + " -> " + JSON.stringify(st.draft));
-        if (L === "Casual" || L === "Expert") await page.screenshot({ path: path.join(OUT, pre + "-lobby-" + L.toLowerCase() + ".png") });
-      }
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-      if (overflow) errors.push("page overflow");
-      // Settings modal Game tab: 5-button row fits
-      await clickA11y(page, /^AI: Normal$/);
-      await page.keyboard.press("Escape");
       const dialog = page.locator("dialog.ngl-settings-dialog");
       await dialog.waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
-      if (await dialog.evaluate((el) => el.open).catch(() => false)) {
-        const tab = dialog.locator('button[role="tab"]', { hasText: "Game" });
-        if (await tab.count()) { await tab.first().click(); await page.waitForTimeout(200); }
+      if (!(await dialog.evaluate((el) => el.open).catch(() => false))) {
+        errors.push("unified dialog did not open on initial load");
+      } else {
+        const aiRow = dialog.locator('[aria-label="AI difficulty"] button');
+        for (const L of LEVELS) {
+          const b = aiRow.filter({ hasText: new RegExp("^" + L + "$") });
+          if (!(await b.count())) errors.push("missing AI btn: " + L);
+          else {
+            await b.click();
+            await page.waitForFunction(
+              (lvl) => { try { return JSON.parse(window.__korona_debug.getState()).draft.ai === lvl; } catch { return false; } },
+              L, { timeout: 2000 }
+            ).catch(() => {});
+            const st = await getState(page);
+            if ((st.draft || {}).ai !== L) errors.push("tap " + L + " -> " + JSON.stringify(st.draft));
+            if (L === "Casual" || L === "Expert") await page.screenshot({ path: path.join(OUT, pre + "-lobby-" + L.toLowerCase() + ".png") });
+          }
+        }
+        await aiRow.filter({ hasText: /^Normal$/ }).click();
+        await page.waitForTimeout(120);
         const fit = await page.evaluate(() => {
           const w = document.querySelector(".k-seg-5");
           if (!w) return "no k-seg-5";
@@ -145,9 +148,11 @@ const LEVELS = ["Easy", "Casual", "Normal", "Hard", "Expert"];
           return bs.map(b => b.textContent).join(",") + (bad.length ? " CLIPPED " + bad : "");
         });
         if (/CLIPPED|no k-seg/.test(fit) || !fit.includes("Expert")) errors.push("settings ai row: " + fit);
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+        if (overflow) errors.push("page overflow");
         await page.screenshot({ path: path.join(OUT, pre + "-settings-game.png") });
         notes.push(pre + " settings: " + fit);
-      } else errors.push("settings did not open");
+      }
     } catch (err) { errors.push("exc " + err.message); }
     if (errors.length) fails.push({ pre, errors });
     await ctx.close();

@@ -81,7 +81,13 @@ async function setupTabletopMatch(page) {
   await page.evaluate(() => {
     try { localStorage.setItem("korona-tips-done", "1"); } catch {}
   });
-  await page.keyboard.press("Escape");
+  const isOpen = await page.evaluate(() => {
+    const d = document.querySelector("dialog.ngl-settings-dialog");
+    return Boolean(d && d.open);
+  });
+  if (!isOpen) {
+    await page.keyboard.press("Escape");
+  }
   await page.waitForSelector("dialog.ngl-settings-dialog", { state: "visible", timeout: 5000 });
   // Ensure Game tab is active
   await page.locator('dialog.ngl-settings-dialog button[role="tab"]', { hasText: "Game" }).click();
@@ -104,7 +110,7 @@ async function setupTabletopMatch(page) {
     await page.waitForTimeout(80);
   }
   // Enable Tabletop 2P Tilt
-  await page.locator('[aria-label="Tabletop 2P tilt"] button', { hasText: "Flip Tilt" }).click();
+  await page.locator('[aria-label="Turn camera"] button', { hasText: "Tabletop" }).click();
   await page.waitForTimeout(80);
 
   return { nAfter: await nBtn.textContent(), sAfter: await sBtn.textContent() };
@@ -147,9 +153,9 @@ async function setupTabletopMatch(page) {
         errors.push("Expected S: Human & N: Human, got " + JSON.stringify(seats));
       }
 
-      // Check Settings constant height & zero vertical scroll on tablet
+      // Check Settings constant height & zero vertical scroll on tablet across all 5 tabs
       const tabHeights = [];
-      for (const tabName of ["Game", "Controls", "Audio", "Display"]) {
+      for (const tabName of ["Game", "Controls", "Audio", "Display", "Rules"]) {
         await page.locator('dialog.ngl-settings-dialog button[role="tab"]', { hasText: tabName }).click();
         await page.waitForTimeout(80);
         const m = await page.evaluate(() => {
@@ -172,7 +178,7 @@ async function setupTabletopMatch(page) {
       await page.screenshot({ path: path.join(SHOTS_DIR, "settings-game-tablet-dark.png") });
 
       // Start New Game in Tabletop 2P
-      await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+      await page.locator(".k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(250);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
       await waitForIdle(page);
@@ -265,7 +271,7 @@ async function setupTabletopMatch(page) {
       await page.goto(url, { waitUntil: "domcontentloaded" });
       await waitForReady(page);
       await setupTabletopMatch(page);
-      await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+      await page.locator(".k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(200);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
       await waitForIdle(page);
@@ -293,7 +299,7 @@ async function setupTabletopMatch(page) {
       await page.goto(url, { waitUntil: "domcontentloaded" });
       await waitForReady(page);
       await setupTabletopMatch(page);
-      await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+      await page.locator(".k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(200);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
       await waitForIdle(page);
@@ -329,11 +335,12 @@ async function setupTabletopMatch(page) {
       await page.goto(url, { waitUntil: "domcontentloaded" });
       await waitForReady(page);
       for (const modeLabel of ["4P Partners", "4P FFA"]) {
-        await page.keyboard.press("Escape");
+        const dlgOpen = await page.evaluate(() => !!document.querySelector("dialog.ngl-settings-dialog")?.open);
+        if (!dlgOpen) await page.keyboard.press("Escape");
         await page.waitForSelector("dialog.ngl-settings-dialog", { state: "visible", timeout: 5000 });
         await page.locator('[aria-label="Game mode"] button', { hasText: modeLabel }).click();
         await page.waitForTimeout(80);
-        await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+        await page.locator(".k-actions-row .ngl-btn-primary", { hasText: /^(Play|New Game)$/ }).click();
         await page.waitForTimeout(200);
         await page.evaluate(() => window.__korona_debug.skipTeikkaus());
         await waitForIdle(page);
@@ -356,7 +363,11 @@ async function setupTabletopMatch(page) {
       const page = await ctx.newPage();
       await page.goto(url, { waitUntil: "domcontentloaded" });
       await waitForReady(page);
-      await page.keyboard.press("Escape");
+      const isOpen = await page.evaluate(() => {
+        const d = document.querySelector("dialog.ngl-settings-dialog");
+        return Boolean(d && d.open);
+      });
+      if (!isOpen) await page.keyboard.press("Escape");
       await page.waitForSelector("dialog.ngl-settings-dialog", { state: "visible", timeout: 5000 });
       await page.locator('dialog.ngl-settings-dialog button[role="tab"]', { hasText: "Game" }).click();
       await page.waitForTimeout(100);

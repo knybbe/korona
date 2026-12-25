@@ -125,7 +125,7 @@ async function clickA11y(page, labelRegex) {
 
         await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
         const badgeText = await page.locator(".badge").textContent().catch(() => "");
-        if (!badgeText || !badgeText.includes("v0.1.16")) {
+        if (!badgeText || !badgeText.includes("v0.1.17")) {
           errors.push("Bad version badge: " + badgeText);
         }
         await waitReady(page);
@@ -136,9 +136,19 @@ async function clickA11y(page, labelRegex) {
         const stSetup = await getState(page);
         await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-setup.png`) });
 
-        // Click Play via a11y controls
-        const playClicked = await clickA11y(page, /Play Korona/i);
-        if (!playClicked) errors.push("Play button not found");
+        // Click Play inside the unified Start / Settings dialog
+        const startDialog = page.locator("dialog.ngl-settings-dialog");
+        const startOpen = await startDialog.evaluate((el) => Boolean(el && el.open)).catch(() => false);
+        if (!startOpen) errors.push("Unified Start dialog did not open on load");
+        const hudHasSettings = await page.evaluate(() => {
+          const btns = Array.from(document.querySelectorAll("#a11y-controls button"));
+          return btns.some(el => /Settings/i.test(el.textContent || "")) && !btns.some(el => el.dataset.id === "hud-new");
+        });
+        if (!hudHasSettings) errors.push("HUD missing Settings button or still has hud-new");
+        const playBtn = startDialog.locator(".k-actions-row .ngl-btn-primary");
+        const playClicked = await playBtn.textContent().catch(() => null);
+        if (!playClicked || !/Play/i.test(playClicked)) errors.push("Play button not found: " + playClicked);
+        else await playBtn.click();
         await page.waitForTimeout(350);
 
         const stTeik = await getState(page);
@@ -417,7 +427,9 @@ async function clickA11y(page, labelRegex) {
 
               await page.reload({ waitUntil: "domcontentloaded" });
               await waitReady(page);
-              await page.keyboard.press("Escape");
+              if (!(await dialog.evaluate((el) => Boolean(el && el.open)).catch(() => false))) {
+                await page.keyboard.press("Escape");
+              }
               await dialog.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
               await dialog.locator('button[role="tab"]', { hasText: "Controls" }).click();
               await page.waitForTimeout(120);
@@ -440,17 +452,21 @@ async function clickA11y(page, labelRegex) {
             if (stillOpen) errors.push("Second Escape did not close Settings modal");
           }
 
-          // Open Rules and verify Show tips button + Close/Got it button
+          // Open Rules tab inside unified dialog and verify Show tips + Got it button
           await page.evaluate(() => window.__korona_debug.openRules());
-          await page.waitForTimeout(350);
+          await dialog.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+          await page.waitForTimeout(250);
           await page.screenshot({ path: path.join(OUT_DIR, `${prefix}-rules.png`) });
 
-          const showTipsClicked = await clickA11y(page, /Show tips/i);
-          if (!showTipsClicked) errors.push("Rules 'Show tips' button not found");
+          const showTipsBtn = dialog.locator(".k-rules-footer button").first();
+          if (!(await showTipsBtn.count())) errors.push("Rules 'Show tips' button not found");
+          else await showTipsBtn.click();
+          await page.waitForTimeout(100);
 
           // Close Rules
-          const closeClicked = await clickA11y(page, /Close|Got it/i);
-          if (!closeClicked) errors.push("Rules close button not found");
+          const gotItBtn = dialog.locator(".k-rules-footer .ngl-btn-primary");
+          if (!(await gotItBtn.count())) errors.push("Rules close button not found");
+          else await gotItBtn.click();
           await page.waitForTimeout(250);
 
           // Reload check on phone412-light and desktop-dark

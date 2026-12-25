@@ -1,4 +1,4 @@
-//! Korona (v0.1.16 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.17 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
@@ -170,6 +170,7 @@ struct App {
     renderer: BoardRenderer,
     ui: UiSystem,
     audio: AudioSystem,
+    theme_mode: i32,
     gesture: Gesture,
     input_sub: usize,
     collector: InputCollector,
@@ -196,27 +197,37 @@ impl App {
     fn new() -> Self {
         simulate_mouse_with_touch(false);
         let input_sub = register_input_subscriber();
-        let (draft_config, muted) = load_prefs();
+        let (draft_config, muted, volume, theme_mode) = load_prefs();
         let tips_done = load_tips_done();
         let state = MatchState::new(draft_config.clone());
         let seed_init = ((get_time() * 1_000_000.0) as u64) ^ 0xA5A5_5A5A_F0F0_0F0F;
         let debug_enabled = platform::query_int("debug") == Some(1);
 
+        let mut audio = AudioSystem::new(muted);
+        audio.set_volume(volume);
+
         let mut cam = BoardCamera::default();
         cam.set_ortho(state.config.ortho_view);
         cam.snap_to_seat_with_tilt(state.camera_target_seat(), state.camera_tilt_sign());
 
+        let initial_overlay = if platform::is_web() {
+            Overlay::None
+        } else {
+            Overlay::Setup
+        };
+
         Self {
             state,
             draft_config,
-            overlay: Overlay::Setup,
+            overlay: initial_overlay,
             rules_from_setup: true,
             match_started: false,
             rng: Rng::new(seed_init),
             cam,
             renderer: BoardRenderer::new(),
             ui: UiSystem::new(),
-            audio: AudioSystem::new(muted),
+            audio,
+            theme_mode,
             gesture: Gesture::Idle,
             input_sub,
             collector: InputCollector::default(),
@@ -364,8 +375,25 @@ impl App {
         }
     }
 
+    fn prefs_cfg(&self) -> &MatchConfig {
+        if self.match_started {
+            &self.state.config
+        } else {
+            &self.draft_config
+        }
+    }
+
+    fn persist_current_prefs(&self) {
+        save_prefs(
+            self.prefs_cfg(),
+            self.audio.muted,
+            self.audio.volume,
+            self.theme_mode,
+        );
+    }
+
     fn camera_should_rotate(&self) -> bool {
-        let cfg = if !self.match_started && self.overlay == Overlay::Setup {
+        let cfg = if !self.match_started {
             &self.draft_config
         } else {
             &self.state.config
@@ -374,7 +402,7 @@ impl App {
     }
 
     fn active_camera_seat(&self) -> rules::Seat {
-        if !self.match_started && self.overlay == Overlay::Setup {
+        if !self.match_started {
             self.draft_config.camera_target_seat(self.state.active_seat)
         } else {
             self.state.camera_target_seat()
@@ -382,7 +410,7 @@ impl App {
     }
 
     fn active_camera_tilt(&self) -> f32 {
-        if !self.match_started && self.overlay == Overlay::Setup {
+        if !self.match_started {
             self.draft_config.camera_tilt_sign(self.state.active_seat)
         } else {
             self.state.camera_tilt_sign()
@@ -390,7 +418,7 @@ impl App {
     }
 
     fn active_camera_ortho(&self) -> bool {
-        if !self.match_started && self.overlay == Overlay::Setup {
+        if !self.match_started {
             self.draft_config.ortho_view
         } else {
             self.state.config.ortho_view
@@ -403,21 +431,27 @@ impl App {
                 if self.draft_config.mode != m {
                     self.draft_config.mode = m;
                     self.draft_config.seat_human = m.default_human_seats();
-                    save_prefs(&self.draft_config, self.audio.muted);
-                    // Preview the selected mode's rack live on the 3D board behind Setup!
+                    // Preview the selected mode's rack live on the 3D board before match starts.
                     if !self.match_started {
+                        self.persist_current_prefs();
                         self.state = MatchState::new(self.draft_config.clone());
-                        self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
+                        self.cam.snap_to_seat_with_tilt(
+                            self.state.camera_target_seat(),
+                            self.state.camera_tilt_sign(),
+                        );
                     }
                 }
             }
             UiAction::ToggleSeat(seat) => {
                 let idx = seat as usize;
                 self.draft_config.seat_human[idx] = !self.draft_config.seat_human[idx];
-                save_prefs(&self.draft_config, self.audio.muted);
                 if !self.match_started {
+                    self.persist_current_prefs();
                     self.state.config = self.draft_config.clone();
-                    self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
+                    self.cam.snap_to_seat_with_tilt(
+                        self.state.camera_target_seat(),
+                        self.state.camera_tilt_sign(),
+                    );
                 }
             }
             UiAction::SetRotateToShooter(on) => {
@@ -425,33 +459,52 @@ impl App {
                 self.draft_config.tabletop_tilt = false;
                 self.state.config.rotate_to_shooter = on;
                 self.state.config.tabletop_tilt = false;
-                save_prefs(&self.draft_config, self.audio.muted);
+                self.persist_current_prefs();
+                if reduced_motion || !self.camera_should_rotate() {
+                    self.cam
+                        .snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
+                }
             }
             UiAction::SetTabletopTilt(on) => {
                 self.draft_config.tabletop_tilt = on;
                 self.state.config.tabletop_tilt = on;
-                save_prefs(&self.draft_config, self.audio.muted);
-                if reduced_motion {
-                    self.cam.snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
+                if on {
+                    self.draft_config.rotate_to_shooter = false;
+                    self.state.config.rotate_to_shooter = false;
+                }
+                self.persist_current_prefs();
+                if reduced_motion || !self.camera_should_rotate() {
+                    self.cam
+                        .snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
                 }
             }
             UiAction::SetOrthoView(on) => {
                 self.draft_config.ortho_view = on;
                 self.state.config.ortho_view = on;
-                save_prefs(&self.draft_config, self.audio.muted);
+                self.persist_current_prefs();
                 self.cam.set_ortho(on);
-                self.cam.snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
+                self.cam
+                    .snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
             }
             UiAction::SetAi(diff) => {
                 self.draft_config.ai_difficulty = diff;
-                save_prefs(&self.draft_config, self.audio.muted);
+                self.state.config.ai_difficulty = diff;
+                self.persist_current_prefs();
             }
             UiAction::SetPhysics(preset) => {
                 self.draft_config.physics_preset = preset;
-                save_prefs(&self.draft_config, self.audio.muted);
+                if !self.match_started {
+                    self.state.config.physics_preset = preset;
+                    self.persist_current_prefs();
+                }
             }
             UiAction::StartMatch => {
-                save_prefs(&self.draft_config, self.audio.muted);
+                save_prefs(
+                    &self.draft_config,
+                    self.audio.muted,
+                    self.audio.volume,
+                    self.theme_mode,
+                );
                 self.state = MatchState::new(self.draft_config.clone());
                 self.match_started = true;
                 self.overlay = Overlay::None;
@@ -460,9 +513,18 @@ impl App {
                 self.observed_turn_sig =
                     (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX);
                 self.cancel_aim();
-                self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
+                self.cam.snap_to_seat_with_tilt(
+                    self.state.camera_target_seat(),
+                    self.state.camera_tilt_sign(),
+                );
             }
             UiAction::PlayAgain => {
+                save_prefs(
+                    &self.state.config,
+                    self.audio.muted,
+                    self.audio.volume,
+                    self.theme_mode,
+                );
                 self.state = MatchState::new(self.state.config.clone());
                 self.match_started = true;
                 self.overlay = Overlay::None;
@@ -471,13 +533,18 @@ impl App {
                 self.observed_turn_sig =
                     (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX);
                 self.cancel_aim();
-                self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
+                self.cam.snap_to_seat_with_tilt(
+                    self.state.camera_target_seat(),
+                    self.state.camera_tilt_sign(),
+                );
             }
             UiAction::OpenRules => {
                 self.rules_from_setup = self.overlay == Overlay::Setup;
-                self.overlay = Overlay::Rules;
-                self.ui.rules_scroll = 0.0;
                 self.cancel_aim();
+                if !platform::open_settings_tab(1) {
+                    self.overlay = Overlay::Rules;
+                    self.ui.rules_scroll = 0.0;
+                }
             }
             UiAction::CloseOverlay => {
                 match self.overlay {
@@ -499,13 +566,15 @@ impl App {
             }
             UiAction::ToggleMute => {
                 self.audio.muted = !self.audio.muted;
-                save_prefs(&self.draft_config, self.audio.muted);
+                self.persist_current_prefs();
                 platform::notify_muted(self.audio.muted);
             }
             UiAction::OpenSetup => {
-                self.draft_config = self.state.config.clone();
+                if self.match_started {
+                    self.draft_config = self.state.config.clone();
+                }
                 self.cancel_aim();
-                if !platform::open_settings() {
+                if !platform::open_settings_tab(0) {
                     self.overlay = Overlay::Setup;
                 }
             }
@@ -514,7 +583,10 @@ impl App {
                 self.cancel_aim();
                 self.state.skip_teikkaus();
                 if reduced_motion || !self.camera_should_rotate() {
-                    self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
+                    self.cam.snap_to_seat_with_tilt(
+                        self.state.camera_target_seat(),
+                        self.state.camera_tilt_sign(),
+                    );
                 }
             }
             UiAction::KeyboardShoot => {
@@ -527,6 +599,13 @@ impl App {
             }
             UiAction::ResetTips => {
                 self.reset_tips();
+            }
+            UiAction::SetTipsDone(done) => {
+                if done {
+                    self.mark_tips_done();
+                } else {
+                    self.reset_tips();
+                }
             }
             UiAction::DismissBanner => {
                 self.state.dismiss_banner();
@@ -541,7 +620,7 @@ impl App {
                     self.rng.reseed(seed);
                 }
                 DebugCmd::SkipTeikkaus => {
-                    if self.overlay == Overlay::Setup {
+                    if !self.match_started {
                         self.state = MatchState::new(self.draft_config.clone());
                         self.match_started = true;
                         self.overlay = Overlay::None;
@@ -586,7 +665,8 @@ impl App {
     }
 
     fn can_human_shoot(&self) -> bool {
-        (self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus)
+        self.match_started
+            && (self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus)
             && !self.state.is_post_shot_busy()
             && self.state.is_active_human()
     }
@@ -1085,14 +1165,16 @@ impl App {
             Overlay::Setup => "setup",
             Overlay::Rules => "rules",
             Overlay::None => {
-                if self.state.phase == MatchPhase::GameOver {
+                if !self.match_started {
+                    "setup"
+                } else if self.state.phase == MatchPhase::GameOver {
                     "gameover"
                 } else {
                     "game"
                 }
             }
         };
-        let phase = if self.overlay == Overlay::Setup && !self.match_started {
+        let phase = if !self.match_started {
             "setup"
         } else {
             self.state.phase.id_str()
@@ -1138,6 +1220,23 @@ impl App {
             .cam
             .board_screen_edges_for_viewport(screen_width(), screen_height());
         let b_mid_y = 0.5 * (b_min_y + b_max_y);
+        let live_cam_mode = camera_mode_id(&self.state.config);
+        let draft_cam_mode = camera_mode_id(&self.draft_config);
+        let theme_id = theme_mode_id(self.theme_mode);
+        s.push_str(&format!(
+            ",\"matchStarted\":{},\"tipsDone\":{},\"themeMode\":",
+            self.match_started, self.tips_done
+        ));
+        push_json_str(&mut s, theme_id);
+        s.push_str(",\"cameraMode\":");
+        push_json_str(&mut s, live_cam_mode);
+        s.push_str(&format!(
+            ",\"seats\":[{},{},{},{}]",
+            self.state.config.seat_human[0],
+            self.state.config.seat_human[1],
+            self.state.config.seat_human[2],
+            self.state.config.seat_human[3]
+        ));
         s.push_str(&format!(
             ",\"rotateToShooter\":{},\"tabletopTilt\":{},\"tabletopActive\":{},\"orthoView\":{},\"cameraAngle\":{cam_deg:.1},\"cameraTilt\":{:.3},\"boardBounds\":{{\"topWidth\":{b_top_w:.1},\"bottomWidth\":{b_bot_w:.1},\"leftHeight\":{b_left_h:.1},\"rightHeight\":{b_right_h:.1},\"minY\":{b_min_y:.1},\"maxY\":{b_max_y:.1},\"centerY\":{b_mid_y:.1},\"screenH\":{:.1}}},\"shotCount\":{},\"moloNormX\":{:.4},\"moloPos\":[{:.4},{:.4}]",
             self.state.config.rotate_to_shooter,
@@ -1174,6 +1273,8 @@ impl App {
         push_json_str(&mut s, self.draft_config.physics_preset.id_str());
         s.push_str(",\"ai\":");
         push_json_str(&mut s, self.draft_config.ai_difficulty.label());
+        s.push_str(",\"cameraMode\":");
+        push_json_str(&mut s, draft_cam_mode);
         s.push_str(&format!(
             ",\"rotate\":{},\"tabletop\":{},\"ortho\":{},\"seats\":[{},{},{},{}]}}",
             self.draft_config.rotate_to_shooter,
@@ -1238,63 +1339,137 @@ fn load_tips_done() -> bool {
         .unwrap_or(false)
 }
 
-fn load_prefs() -> (MatchConfig, bool) {
-    let mut cfg = MatchConfig::default();
-    let mut muted = false;
-    if let Some(raw) = platform::store_get(PREFS_KEY) {
-        for line in raw.lines() {
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            match k.trim() {
-                "mode" => {
-                    cfg.mode = match v.trim() {
-                        "4p_partners" => GameMode::FourPartners,
-                        "4p_ffa" => GameMode::FourFfa,
-                        _ => GameMode::TwoPlayer,
-                    };
-                    cfg.seat_human = cfg.mode.default_human_seats();
-                }
-                "ai" => {
-                    cfg.ai_difficulty = AiDifficulty::from_label(v.trim());
-                }
-                "physics" => {
-                    cfg.physics_preset = if v.trim() == "forgiving" {
-                        PhysicsPreset::Forgiving
-                    } else {
-                        PhysicsPreset::Realistic
-                    };
-                }
-                "rotate" => {
-                    cfg.rotate_to_shooter = v.trim() != "0";
-                }
-                "tabletop" => {
-                    cfg.tabletop_tilt = v.trim() == "1";
-                }
-                "ortho" => {
-                    cfg.ortho_view = v.trim() == "1";
-                }
-                "muted" => {
-                    muted = v.trim() == "1";
-                }
-                _ => {}
-            }
-        }
+fn camera_mode_id(cfg: &MatchConfig) -> &'static str {
+    if cfg.tabletop_tilt {
+        "tabletop"
+    } else if cfg.rotate_to_shooter {
+        "rotate"
+    } else {
+        "fixed"
     }
-    (cfg, muted)
 }
 
-fn save_prefs(cfg: &MatchConfig, muted: bool) {
-    let data = format!(
-        "mode={}\nai={}\nphysics={}\nrotate={}\ntabletop={}\northo={}\nmuted={}\n",
+fn theme_mode_id(mode: i32) -> &'static str {
+    match mode {
+        1 => "light",
+        2 => "dark",
+        _ => "system",
+    }
+}
+
+fn theme_mode_from_str(s: &str) -> i32 {
+    match s.trim() {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    }
+}
+
+fn parse_seats(raw: &str) -> Option<[bool; 4]> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 4 && trimmed.bytes().all(|b| b == b'0' || b == b'1') {
+        let mut out = [false; 4];
+        for (i, b) in trimmed.bytes().enumerate() {
+            out[i] = b == b'1';
+        }
+        return Some(out);
+    }
+    None
+}
+
+fn parse_prefs(raw: &str) -> (MatchConfig, bool, f32, i32) {
+    let mut cfg = MatchConfig::default();
+    let mut saved_seats: Option<[bool; 4]> = None;
+    let mut muted = false;
+    let mut volume = 0.8_f32;
+    let mut theme_mode = 0_i32;
+
+    for line in raw.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k.trim() {
+            "mode" => {
+                cfg.mode = match v.trim() {
+                    "4p_partners" => GameMode::FourPartners,
+                    "4p_ffa" => GameMode::FourFfa,
+                    _ => GameMode::TwoPlayer,
+                };
+            }
+            "seats" => {
+                saved_seats = parse_seats(v);
+            }
+            "ai" => {
+                cfg.ai_difficulty = AiDifficulty::from_label(v.trim());
+            }
+            "physics" => {
+                cfg.physics_preset = if v.trim() == "forgiving" {
+                    PhysicsPreset::Forgiving
+                } else {
+                    PhysicsPreset::Realistic
+                };
+            }
+            "rotate" => {
+                cfg.rotate_to_shooter = v.trim() != "0";
+            }
+            "tabletop" => {
+                cfg.tabletop_tilt = v.trim() == "1";
+            }
+            "ortho" => {
+                cfg.ortho_view = v.trim() == "1";
+            }
+            "muted" => {
+                muted = v.trim() == "1";
+            }
+            "volume" => {
+                if let Ok(n) = v.trim().parse::<f32>() {
+                    volume = if n > 1.0 {
+                        (n / 100.0).clamp(0.0, 1.0)
+                    } else {
+                        n.clamp(0.0, 1.0)
+                    };
+                }
+            }
+            "theme" => {
+                theme_mode = theme_mode_from_str(v);
+            }
+            _ => {}
+        }
+    }
+    cfg.seat_human = saved_seats.unwrap_or_else(|| cfg.mode.default_human_seats());
+    (cfg, muted, volume, theme_mode)
+}
+
+fn format_prefs(cfg: &MatchConfig, muted: bool, volume: f32, theme_mode: i32) -> String {
+    let seats: String = cfg
+        .seat_human
+        .iter()
+        .map(|&h| if h { '1' } else { '0' })
+        .collect();
+    let vol_pct = (volume.clamp(0.0, 1.0) * 100.0).round() as i32;
+    format!(
+        "mode={}\nseats={seats}\nai={}\nphysics={}\nrotate={}\ntabletop={}\northo={}\nmuted={}\nvolume={vol_pct}\ntheme={}\n",
         cfg.mode.id_str(),
         cfg.ai_difficulty.label(),
         cfg.physics_preset.id_str(),
         if cfg.rotate_to_shooter { 1 } else { 0 },
         if cfg.tabletop_tilt { 1 } else { 0 },
         if cfg.ortho_view { 1 } else { 0 },
-        if muted { 1 } else { 0 }
-    );
+        if muted { 1 } else { 0 },
+        theme_mode_id(theme_mode)
+    )
+}
+
+fn load_prefs() -> (MatchConfig, bool, f32, i32) {
+    if let Some(raw) = platform::store_get(PREFS_KEY) {
+        parse_prefs(&raw)
+    } else {
+        (MatchConfig::default(), false, 0.8, 0)
+    }
+}
+
+fn save_prefs(cfg: &MatchConfig, muted: bool, volume: f32, theme_mode: i32) {
+    let data = format_prefs(cfg, muted, volume, theme_mode);
     platform::store_set(PREFS_KEY, &data);
 }
 
@@ -1308,11 +1483,21 @@ async fn main() {
         let dark_mode = platform::dark_mode();
         let reduced_motion = platform::reduced_motion();
 
-        // 1. Drain accessibility DOM actions, audio updates, & `?debug=1` commands.
+        // 1. Drain accessibility DOM actions, audio/theme updates, & `?debug=1` commands.
         if let Some((muted, volume)) = platform::take_audio_update() {
+            let changed =
+                app.audio.muted != muted || (app.audio.volume - volume).abs() > 0.005;
             app.audio.muted = muted;
             app.audio.set_volume(volume);
-            save_prefs(&app.draft_config, app.audio.muted);
+            if changed {
+                app.persist_current_prefs();
+            }
+        }
+        if let Some(theme_mode) = platform::take_theme_update() {
+            if app.theme_mode != theme_mode {
+                app.theme_mode = theme_mode;
+                app.persist_current_prefs();
+            }
         }
         for (code, arg) in platform::take_actions() {
             if let Some(act) = UiAction::from_code(code, arg) {
@@ -1450,5 +1635,67 @@ async fn main() {
 
         next_frame().await;
         app.audio.ensure_loaded().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefs_roundtrip_all_settings_and_seat_order() {
+        let mut cfg = MatchConfig {
+            mode: GameMode::FourPartners,
+            seat_human: [true, true, false, true],
+            ai_difficulty: AiDifficulty::Expert,
+            physics_preset: PhysicsPreset::Forgiving,
+            rotate_to_shooter: false,
+            tabletop_tilt: false,
+            ortho_view: true,
+        };
+        let raw = format_prefs(&cfg, true, 0.35, 2);
+        let (loaded, muted, vol, theme) = parse_prefs(&raw);
+        assert_eq!(loaded.mode, GameMode::FourPartners);
+        assert_eq!(loaded.seat_human, [true, true, false, true]);
+        assert_eq!(loaded.ai_difficulty, AiDifficulty::Expert);
+        assert_eq!(loaded.physics_preset, PhysicsPreset::Forgiving);
+        assert!(!loaded.rotate_to_shooter);
+        assert!(!loaded.tabletop_tilt);
+        assert!(loaded.ortho_view);
+        assert!(muted);
+        assert!((vol - 0.35).abs() < 0.01);
+        assert_eq!(theme, 2);
+
+        // Order independence: seats before mode must still be preserved.
+        let reversed = "seats=1010\nmode=2p\ntabletop=1\nrotate=0\n";
+        let (loaded2, muted2, vol2, theme2) = parse_prefs(reversed);
+        assert_eq!(loaded2.mode, GameMode::TwoPlayer);
+        assert_eq!(loaded2.seat_human, [true, false, true, false]);
+        assert!(loaded2.tabletop_tilt);
+        assert!(loaded2.tabletop_active());
+        assert!(!muted2);
+        assert!((vol2 - 0.8).abs() < 0.01);
+        assert_eq!(theme2, 0);
+
+        // Legacy v0.1.16 prefs without seats/volume/theme stay backward compatible.
+        let legacy = "mode=4p_ffa\nai=Hard\nphysics=forgiving\nrotate=0\ntabletop=0\northo=1\nmuted=1\n";
+        let (loaded3, muted3, vol3, theme3) = parse_prefs(legacy);
+        assert_eq!(loaded3.mode, GameMode::FourFfa);
+        assert_eq!(loaded3.seat_human, [true, false, false, false]);
+        assert_eq!(loaded3.ai_difficulty, AiDifficulty::Hard);
+        assert_eq!(loaded3.physics_preset, PhysicsPreset::Forgiving);
+        assert!(!loaded3.rotate_to_shooter);
+        assert!(loaded3.ortho_view);
+        assert!(muted3);
+        assert!((vol3 - 0.8).abs() < 0.01);
+        assert_eq!(theme3, 0);
+
+        cfg.tabletop_tilt = true;
+        assert_eq!(camera_mode_id(&cfg), "tabletop");
+        cfg.tabletop_tilt = false;
+        cfg.rotate_to_shooter = true;
+        assert_eq!(camera_mode_id(&cfg), "rotate");
+        cfg.rotate_to_shooter = false;
+        assert_eq!(camera_mode_id(&cfg), "fixed");
     }
 }

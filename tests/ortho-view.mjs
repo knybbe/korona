@@ -78,7 +78,13 @@ async function waitForIdle(page, timeoutMs = 12000) {
 }
 
 async function openSettings(page) {
-  await page.keyboard.press("Escape");
+  const isOpen = await page.evaluate(() => {
+    const d = document.querySelector("dialog.ngl-settings-dialog");
+    return Boolean(d && d.open);
+  });
+  if (!isOpen) {
+    await page.keyboard.press("Escape");
+  }
   await page.waitForSelector("dialog.ngl-settings-dialog", { state: "visible", timeout: 5000 });
 }
 
@@ -105,7 +111,7 @@ async function setupTabletopMatch(page) {
     await nBtn.click();
     await page.waitForTimeout(80);
   }
-  await page.locator('[aria-label="Tabletop 2P tilt"] button', { hasText: "Flip Tilt" }).click();
+  await page.locator('[aria-label="Turn camera"] button', { hasText: "Tabletop" }).click();
   await page.waitForTimeout(80);
 }
 
@@ -147,16 +153,16 @@ function checkBounds(errors, label, b) {
       await page.goto(url, { waitUntil: "domcontentloaded" });
       await waitForReady(page);
       const badge = await page.locator(".badge").textContent().catch(() => "");
-      if (!badge || !badge.includes("v0.1.16")) errors.push("Bad version badge: " + badge);
+      if (!badge || !badge.includes("v0.1.17")) errors.push("Bad version badge: " + badge);
       await page.evaluate(() => { try { localStorage.setItem("korona-tips-done", "1"); } catch {} });
 
       await openSettings(page);
       await setOrtho(page, true);
       report.checks++;
 
-      // Check Settings constant height & zero vertical scroll across all tabs
+      // Check Settings constant height & zero vertical scroll across all 5 tabs
       const tabHeights = [];
-      for (const tabName of ["Game", "Controls", "Audio", "Display"]) {
+      for (const tabName of ["Game", "Controls", "Audio", "Display", "Rules"]) {
         await page.locator('dialog.ngl-settings-dialog button[role="tab"]', { hasText: tabName }).click();
         await page.waitForTimeout(80);
         const m = await page.evaluate(() => {
@@ -195,7 +201,7 @@ function checkBounds(errors, label, b) {
       // Tabletop 2P + Ortho on Tablet Dark: verify South flat, real pointer shot, North flat + North pointer shot
       await openSettings(page);
       await setupTabletopMatch(page);
-      await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+      await page.locator(".k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(250);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
       await waitForIdle(page);
@@ -282,7 +288,7 @@ function checkBounds(errors, label, b) {
       await setOrtho(page, true);
       if (theme === "dark") {
         const tabHeights = [];
-        for (const tabName of ["Game", "Controls", "Audio", "Display"]) {
+        for (const tabName of ["Game", "Controls", "Audio", "Display", "Rules"]) {
           await page.locator('dialog.ngl-settings-dialog button[role="tab"]', { hasText: tabName }).click();
           await page.waitForTimeout(60);
           const m = await page.evaluate(() => {
@@ -302,7 +308,7 @@ function checkBounds(errors, label, b) {
       }
       await page.locator('dialog.ngl-settings-dialog button[role="tab"]', { hasText: "Game" }).click();
       await page.waitForTimeout(80);
-      await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+      await page.locator(".k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(200);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
       await waitForIdle(page);
@@ -322,7 +328,7 @@ function checkBounds(errors, label, b) {
       await page.waitForTimeout(80);
       await page.locator('[aria-label="Game mode"] button', { hasText: "4P Partners" }).click();
       await page.waitForTimeout(80);
-      await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+      await page.locator(".k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(200);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
       await waitForIdle(page);
@@ -350,7 +356,7 @@ function checkBounds(errors, label, b) {
       await setOrtho(page, true);
       await page.locator('dialog.ngl-settings-dialog button[role="tab"]', { hasText: "Game" }).click();
       await page.waitForTimeout(80);
-      await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+      await page.locator(".k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(200);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
       await waitForIdle(page);
@@ -374,7 +380,7 @@ function checkBounds(errors, label, b) {
       await setOrtho(page, true);
       await page.locator('dialog.ngl-settings-dialog button[role="tab"]', { hasText: "Game" }).click();
       await page.waitForTimeout(80);
-      await page.locator(".ngl-btn-primary", { hasText: "New Game" }).click();
+      await page.locator(".k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(200);
       await page.evaluate(() => window.__korona_debug.skipTeikkaus());
       await waitForIdle(page);

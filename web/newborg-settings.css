@@ -156,8 +156,8 @@ html.light .ngl-settings-dialog,
   .ngl-settings-dialog {
     margin: auto;
     inset: 0;
-    width: min(680px, calc(100vw - 32px));
-    max-width: 680px;
+    width: min(720px, calc(100vw - 32px));
+    max-width: 720px;
     height: auto;
     max-height: calc(100dvh - 32px);
     border: 1px solid var(--ngl-border);
@@ -275,7 +275,7 @@ html.light .ngl-settings-dialog,
   position: relative;
   flex: 1 0 auto;
   min-height: 40px;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 0;
   background: transparent;
   color: var(--ngl-text-muted);
@@ -285,6 +285,36 @@ html.light .ngl-settings-dialog,
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 100ms ease;
+}
+
+@media (max-width: 420px) {
+  .ngl-tablist {
+    padding: 0 4px;
+    gap: 0;
+  }
+
+  .ngl-tab {
+    padding: 0 6px;
+    font-size: 12.5px;
+  }
+
+  .ngl-tab[aria-selected="true"]::after {
+    inset: auto 5px 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .ngl-close-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .ngl-tab,
+  .ngl-btn,
+  .ngl-segment-btn,
+  .ngl-keycap {
+    min-height: 44px;
+  }
 }
 
 .ngl-tab:hover {
@@ -849,8 +879,10 @@ html.light .ngl-settings-dialog,
   outline-offset: 2px;
 }
 
-/* Game slot container */
-.ngl-game-slot {
+/* Game, display, and rules slot containers */
+.ngl-game-slot,
+.ngl-display-slot,
+.ngl-rules-slot {
   display: flex;
   flex-direction: column;
   gap: 8px;

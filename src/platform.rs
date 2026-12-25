@@ -28,6 +28,7 @@ mod imp {
     static PENDING_ACTIONS: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
     static PENDING_DEBUG: Mutex<Vec<DebugCmd>> = Mutex::new(Vec::new());
     static PENDING_AUDIO: Mutex<Option<(bool, f32)>> = Mutex::new(None);
+    static PENDING_THEME: Mutex<Option<i32>> = Mutex::new(None);
     static FOCUS: Mutex<(i32, i32)> = Mutex::new((0, 0));
     static INPUT_BITS: AtomicU32 = AtomicU32::new(0);
     static SHOOT_PENDING: AtomicBool = AtomicBool::new(false);
@@ -52,7 +53,11 @@ mod imp {
 
     #[no_mangle]
     pub extern "C" fn korona_set_theme(mode: i32) {
-        THEME_OVERRIDE.store(mode, Ordering::Relaxed);
+        let clamped = mode.clamp(0, 2);
+        THEME_OVERRIDE.store(clamped, Ordering::Relaxed);
+        if let Ok(mut t) = PENDING_THEME.lock() {
+            *t = Some(clamped);
+        }
     }
 
     #[no_mangle]
@@ -125,6 +130,14 @@ mod imp {
         PENDING_AUDIO.lock().ok().and_then(|mut a| a.take())
     }
 
+    pub fn take_theme_update() -> Option<i32> {
+        PENDING_THEME.lock().ok().and_then(|mut t| t.take())
+    }
+
+    pub fn is_web() -> bool {
+        true
+    }
+
     pub fn input_bits() -> u32 {
         INPUT_BITS.load(Ordering::Relaxed)
     }
@@ -148,7 +161,7 @@ mod imp {
         fn korona_state(ptr: *const u8, len: u32);
         fn korona_dark_mode() -> i32;
         fn korona_reduced_motion() -> i32;
-        fn korona_open_settings();
+        fn korona_open_settings(tab: i32);
         fn korona_notify_muted(muted: i32);
     }
 
@@ -233,8 +246,8 @@ mod imp {
         }
     }
 
-    pub fn open_settings() -> bool {
-        unsafe { korona_open_settings() };
+    pub fn open_settings_tab(tab: i32) -> bool {
+        unsafe { korona_open_settings(tab) };
         true
     }
 
@@ -309,8 +322,14 @@ mod imp {
     pub fn dark_mode() -> bool {
         false
     }
-    pub fn open_settings() -> bool {
+    pub fn open_settings_tab(_tab: i32) -> bool {
         false
+    }
+    pub fn is_web() -> bool {
+        false
+    }
+    pub fn take_theme_update() -> Option<i32> {
+        None
     }
     pub fn notify_muted(_muted: bool) {}
     pub fn take_audio_update() -> Option<(bool, f32)> {
@@ -328,9 +347,9 @@ mod imp {
 }
 
 pub use imp::{
-    dark_mode, focused, input_bits, notify_muted, open_settings, publish_state, query_int, ready,
-    reduced_motion, store_get, store_remove, store_set, sync, take_actions, take_audio_update,
-    take_debug_cmds, take_shoot_trigger,
+    dark_mode, focused, input_bits, is_web, notify_muted, open_settings_tab, publish_state,
+    query_int, ready, reduced_motion, store_get, store_remove, store_set, sync, take_actions,
+    take_audio_update, take_debug_cmds, take_shoot_trigger, take_theme_update,
 };
 
 pub fn push_json_str(out: &mut String, s: &str) {
