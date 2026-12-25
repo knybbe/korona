@@ -256,11 +256,15 @@ export function createGameSettings(config = {}) {
     : [];
 
   const hasGameSlot = Boolean(config.gameSlot);
+  const hasRulesSlot = Boolean(config.rulesSlot);
   const availableTabs = [];
   if (hasGameSlot) availableTabs.push({ id: 'game', label: 'Game' });
   if (actions.length > 0) availableTabs.push({ id: 'controls', label: 'Controls' });
   if (audioEnabled) availableTabs.push({ id: 'audio', label: 'Audio' });
-  if (themesEnabled || displayOptions.length > 0) availableTabs.push({ id: 'display', label: 'Display' });
+  if (themesEnabled || displayOptions.length > 0 || config.displaySlot) {
+    availableTabs.push({ id: 'display', label: 'Display' });
+  }
+  if (hasRulesSlot) availableTabs.push({ id: 'rules', label: 'Rules' });
   if (availableTabs.length === 0) {
     availableTabs.push({ id: 'display', label: 'Display' });
   }
@@ -312,7 +316,10 @@ export function createGameSettings(config = {}) {
 
     const sharedTheme = readStorage(THEME_STORAGE_KEY);
     const savedDisplay = saved && saved.display && typeof saved.display === 'object' ? saved.display : {};
-    let theme = 'system';
+    const fallbackTheme = typeof displayCfg.defaultTheme === 'string' && VALID_THEMES.includes(displayCfg.defaultTheme)
+      ? displayCfg.defaultTheme
+      : 'system';
+    let theme = fallbackTheme;
     if (typeof sharedTheme === 'string' && VALID_THEMES.includes(sharedTheme)) {
       theme = sharedTheme;
     } else if (typeof savedDisplay.theme === 'string' && VALID_THEMES.includes(savedDisplay.theme)) {
@@ -364,6 +371,8 @@ export function createGameSettings(config = {}) {
   let optionControls = new Map();
   let mediaQuery = null;
   let gameSlotMounted = false;
+  let displaySlotMounted = false;
+  let rulesSlotMounted = false;
   let pressedOutside = false;
 
   function persist() {
@@ -889,7 +898,26 @@ export function createGameSettings(config = {}) {
       panelInner.appendChild(optGroup);
     }
 
+    if (typeof config.displaySlot === 'function' && !displaySlotMounted) {
+      displaySlotMounted = true;
+      const slotContainer = createEl('div', 'ngl-display-slot');
+      panelInner.appendChild(slotContainer);
+      config.displaySlot(slotContainer, api);
+    }
+
     renderDisplay();
+  }
+
+  function buildRulesPanel(panelInner) {
+    const slotContainer = createEl('div', 'ngl-rules-slot');
+    panelInner.appendChild(slotContainer);
+    if (rulesSlotMounted) return;
+    rulesSlotMounted = true;
+    if (typeof config.rulesSlot === 'function') {
+      config.rulesSlot(slotContainer, api);
+    } else if (config.rulesSlot && typeof config.rulesSlot === 'object') {
+      slotContainer.appendChild(config.rulesSlot);
+    }
   }
 
   function isPointOutsideDialog(event) {
@@ -1116,6 +1144,7 @@ export function createGameSettings(config = {}) {
       if (tab.id === 'controls') buildControlsPanel(inner);
       if (tab.id === 'audio') buildAudioPanel(inner);
       if (tab.id === 'display') buildDisplayPanel(inner);
+      if (tab.id === 'rules') buildRulesPanel(inner);
 
       panel.appendChild(inner);
       tabPanels.set(tab.id, panel);

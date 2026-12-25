@@ -109,14 +109,27 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 .a11y-layer{position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;
   clip-path:inset(50%);white-space:nowrap;pointer-events:none;border:0;padding:0;margin:0}
 .a11y-layer button{pointer-events:none;background:hsl(var(--background));color:hsl(var(--foreground))}
-.k-game-slot{display:flex;flex-direction:column;gap:12px}
-.k-seg-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
-.k-seg-5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-game-slot,.k-display-slot,.k-rules-slot{display:flex;flex-direction:column;gap:10px}
+.k-seg-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:3px;border-radius:10px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-seg-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:3px;border-radius:10px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-seg-5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:3px;border-radius:10px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
 .k-seg-5 button{min-width:0;padding-left:2px;padding-right:2px;font-size:13px;white-space:nowrap}
-.k-seg-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:4px;border-radius:12px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
-.k-seats .ngl-segment-btn{padding:0 2px;white-space:nowrap}
-@media (max-width:380px){.k-seats.k-seg-4{gap:4px}.k-seats.k-seg-4 .ngl-segment-btn{font-size:12px}}
-.k-actions-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px;padding-top:2px}
+.k-seg-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:3px;border-radius:10px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
+.k-seg-3 .ngl-segment-btn,.k-seats .ngl-segment-btn{padding:0 4px;white-space:nowrap}
+@media (max-width:380px){.k-seats.k-seg-4{gap:3px}.k-seats.k-seg-4 .ngl-segment-btn{font-size:12px;padding:0 2px}.k-seg-3 .ngl-segment-btn{font-size:12.5px;padding:0 2px}.k-seg-5 button{font-size:12px}}
+.k-apply-note{margin:0;text-align:center;font-size:12px;color:var(--ngl-text-muted)}
+.k-apply-note[hidden]{display:none}
+.k-actions-row{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:8px;padding-top:2px}
+.k-summary-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.k-summary-value{font-weight:600;color:var(--ngl-text)}
+.k-link-btn{flex:none;min-height:36px;padding:0 12px;font-size:12.5px}
+.k-rules-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+@media (min-width:560px){.k-rules-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.k-rule-card{background:var(--ngl-surface);border:1px solid var(--ngl-border);border-radius:var(--ngl-radius-card);padding:8px 10px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.k-rule-title{margin:0;font-size:12.5px;font-weight:700;color:var(--ngl-accent);line-height:1.25}
+.k-rule-body{margin:0;font-size:11.5px;line-height:1.35;color:var(--ngl-text)}
+.k-rules-footer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;padding-top:2px}
+@media (pointer:coarse){.k-link-btn{min-height:44px}}
 @media (max-height:430px){
   .card{flex-direction:row;flex-wrap:wrap;justify-content:center;width:min(520px,100%);gap:14px 20px;padding:14px 20px;text-align:left}
   .card-body{display:flex;flex-direction:column;align-items:flex-start;gap:8px;flex:1;min-width:200px}
@@ -127,7 +140,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 </head>
 <body>
 <main id="wrap">
-  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Korona: Finnish wooden disc table game. Drag the molo sideways along your baseline, then grab the cue stick behind it and pull back to aim and shoot, or use Tab to navigate controls, A/D or Left/Right to move molo, Q/E to aim (Shift for fine 0.25 deg), W/S for power, Space or Enter to shoot, Escape to cancel or close, H for rules, M to mute, and N for setup."></canvas>
+  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Korona: Finnish wooden disc table game. Drag the molo sideways along your baseline, then grab the cue stick behind it and pull back to aim and shoot, or use Tab to navigate controls, A/D or Left/Right to move molo, Q/E to aim (Shift for fine 0.25 deg), W/S for power, Space or Enter to shoot, Escape to cancel aim or open settings, H for rules, M to mute, and N for settings."></canvas>
   <nav id="a11y-controls" class="a11y-layer" aria-label="Game controls"></nav>
   <div id="help-text" class="sr-only"></div>
   <div id="load">
@@ -144,7 +157,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         <div id="err" role="alert"></div>
       </div>
     </div>
-    <div class="badge">v0.1.16 · d5020f5</div>
+    <div class="badge">v0.1.17 · efbd911</div>
   </div>
   <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </main>
@@ -233,8 +246,44 @@ function parseLatestState(){
   try { return JSON.parse(latestStateJson || "{}"); } catch { return {}; }
 }
 
+const RULES_SECTIONS = [
+  ["Objective", "Pocket all 8 of your wooden discs (16 per team in 4P Partners) into any corner pocket using the ivory striker (molo) and birch cue stick."],
+  ["Teikkaus (Opening Order)", "Each side banks the molo off the far rail to stop closest to their own baseline without hitting pieces or pocketing. Closest valid shot starts first."],
+  ["Baseline & Forward Stroke", "Place the molo anywhere along your baseline between the end-crosses (ristikko) without overlapping a piece. Shots must go forward away from your rail."],
+  ["Continuing Your Turn", "Pocketing your own (or team's) piece without a foul continues your turn. In 4-player, turns rotate clockwise (S → W → N → E)."],
+  ["Fouls & Debt (Velka)", "Molo pocketed or Kotka (molo off board): turn ends and 1 own piece returns (or +1 debt). Lintu (piece off board): returns to centre circle. Hitting only opponent pieces ends turn."],
+  ["Mummo Rule (2P Only)", "Knocking an opponent's piece behind their baseline creates a Mummo. Clear it within 3 of your turns; you cannot win with an uncleared Mummo."],
+  ["Catch-Up & Uusinta", "After a side clears their last piece, sides with one fewer turn get a catch-up turn. Ties enter Uusinta sudden-death (4 → 2 → 1 → Molo-Uusinta)."],
+  ["Controls", "Drag the molo along your line, then pull the stick back to aim & set power; release to shoot or push up to cancel. Keys: A/D or ←/→ move, Q/E aim (Shift fine), W/S power, Space/Enter shoot, Esc cancel/settings, H rules, M mute."],
+];
+
+function readFallbackPrefs(){
+  const out = { muted: false, volume: 0.8, theme: "system" };
+  try {
+    const raw = localStorage.getItem("korona-prefs-v1") || "";
+    for (const line of raw.split(/\r?\n/)) {
+      const idx = line.indexOf("=");
+      if (idx === -1) continue;
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k === "muted") out.muted = v === "1";
+      else if (k === "volume") {
+        const n = Number(v);
+        if (Number.isFinite(n)) out.volume = Math.max(0, Math.min(1, n > 1 ? n / 100 : n));
+      } else if (k === "theme" && (v === "system" || v === "light" || v === "dark")) {
+        out.theme = v;
+      }
+    }
+  } catch (e) {}
+  return out;
+}
+
+const fallbackPrefs = readFallbackPrefs();
 let gameSlotRefs = null;
-let displayViewRefs = null;
+let displaySlotRefs = null;
+let rulesSlotRefs = null;
+let startingViaButton = false;
+
 function makeSegGroup(items, cls){
   const wrap = document.createElement("div");
   wrap.className = cls || "ngl-segmented";
@@ -261,52 +310,79 @@ function setSegActive(btns, activeId){
   }
 }
 
-function syncDisplayViewControl(){
-  if (!displayViewRefs) return;
+function resolveCameraMode(st){
+  const draft = st.draft || {};
+  if (typeof draft.cameraMode === "string") return draft.cameraMode;
+  const tabletop = typeof draft.tabletop === "boolean" ? draft.tabletop : !!st.tabletopTilt;
+  if (tabletop) return "tabletop";
+  const rotate = typeof draft.rotate === "boolean" ? draft.rotate : (st.rotateToShooter !== false);
+  return rotate ? "rotate" : "fixed";
+}
+
+function cameraModeLabel(camMode){
+  if (camMode === "fixed") return "No Flip";
+  if (camMode === "tabletop") return "Tabletop";
+  return "Rotate";
+}
+
+function syncDisplaySlot(){
+  if (!displaySlotRefs) return;
   const st = parseLatestState();
   const draft = st.draft || {};
   const ortho = typeof st.orthoView === "boolean" ? st.orthoView : !!draft.ortho;
-  setSegActive(displayViewRefs.viewBtns, ortho ? "ortho" : "tilted");
+  setSegActive(displaySlotRefs.viewBtns, ortho ? "ortho" : "tilted");
+  displaySlotRefs.viewHint.textContent = ortho
+    ? "Exact flat square overhead view."
+    : "Classic 3D angled birch board.";
+  displaySlotRefs.camSummaryValue.textContent = cameraModeLabel(resolveCameraMode(st));
+  displaySlotRefs.tipsSwitch.checked = st.tipsDone !== true;
 }
 
-function ensureDisplayViewControl(){
-  if (displayViewRefs) return;
-  const displayTab = document.querySelector('dialog.ngl-settings-dialog button[role="tab"][id$="-tab-display"]');
-  if (!displayTab) return;
-  const inner = document.querySelector(`dialog.ngl-settings-dialog [role="tabpanel"][aria-labelledby="${displayTab.id}"] .ngl-tabpanel-inner`);
-  if (!inner) return;
-  const viewGroup = document.createElement("div");
-  viewGroup.className = "ngl-group";
-  const viewTitle = document.createElement("div");
-  viewTitle.className = "ngl-setting-name";
-  viewTitle.textContent = "Board View";
-  const seg = makeSegGroup([
-    { id: "tilted", label: "Tilted", onClick: () => sendAction(18, 0) },
-    { id: "ortho", label: "Top-Down", onClick: () => sendAction(18, 1) },
-  ], "k-seg-2");
-  seg.wrap.setAttribute("aria-label", "Board view");
-  viewGroup.append(viewTitle, seg.wrap);
-  inner.appendChild(viewGroup);
-  displayViewRefs = { viewBtns: seg.btns };
+function syncRulesSlot(){
+  if (!rulesSlotRefs) return;
+  const st = parseLatestState();
+  const started = !!st.matchStarted;
+  const tipsOn = st.tipsDone !== true;
+  rulesSlotRefs.tipsBtn.setAttribute("aria-pressed", tipsOn ? "true" : "false");
+  rulesSlotRefs.tipsBtn.textContent = tipsOn ? "Tips: On" : "Show tips";
+  rulesSlotRefs.doneBtn.textContent = started ? "Got it" : "Back to Game";
 }
 
 function syncGameSlot(){
   if (!gameSlotRefs) return;
-  syncDisplayViewControl();
+  syncDisplaySlot();
+  syncRulesSlot();
   const st = parseLatestState();
   const draft = st.draft || {};
   const mode = draft.mode || st.mode || "2p";
   const physics = draft.physics || st.physics || "realistic";
   const ai = draft.ai || st.aiDifficulty || "Normal";
   const seats = Array.isArray(draft.seats) ? draft.seats : [true, false, false, false];
-  const tabletop = typeof draft.tabletop === "boolean" ? draft.tabletop : !!st.tabletopTilt;
+  const camMode = resolveCameraMode(st);
+  const started = !!st.matchStarted;
+  const is2p = mode === "2p";
+  const twoHuman2p = is2p && !!seats[0] && !!seats[2];
+  const multiSide = is2p
+    ? (!!seats[0] && !!seats[2])
+    : ((!!seats[0] || !!seats[2]) && (!!seats[1] || !!seats[3]));
 
   setSegActive(gameSlotRefs.modeBtns, mode);
   setSegActive(gameSlotRefs.physicsBtns, physics);
   setSegActive(gameSlotRefs.aiBtns, ai);
-  setSegActive(gameSlotRefs.tabletopBtns, tabletop ? "on" : "off");
+  setSegActive(gameSlotRefs.camBtns, camMode);
 
-  const is2p = mode === "2p";
+  if (camMode === "fixed") {
+    gameSlotRefs.camHint.textContent = "Fixed camera — board never rotates or flips between turns.";
+  } else if (camMode === "tabletop") {
+    gameSlotRefs.camHint.textContent = twoHuman2p
+      ? "Flips tilt toward South or North with rotated stats."
+      : "Takes effect in 2P with S and N set to Human (fixed otherwise).";
+  } else {
+    gameSlotRefs.camHint.textContent = multiSide
+      ? "Rotates the board to face each human shooter."
+      : "Pass-and-play rotation (stays fixed against AI).";
+  }
+
   gameSlotRefs.seatsWrap.className = (is2p ? "k-seg-2" : "k-seg-4") + " k-seats";
   for (let i = 0; i < 4; i++) {
     const def = gameSlotRefs.seatDefs[i];
@@ -317,6 +393,13 @@ function syncGameSlot(){
     btn.textContent = def.short + ": " + (isHuman ? "Human" : "AI");
     btn.classList.toggle("is-active", isHuman);
     btn.setAttribute("aria-pressed", isHuman ? "true" : "false");
+  }
+
+  const prevNoteHidden = gameSlotRefs.applyNote.hidden;
+  gameSlotRefs.applyNote.hidden = !started;
+  gameSlotRefs.startBtn.textContent = started ? "New Game" : "Play";
+  if (prevNoteHidden !== gameSlotRefs.applyNote.hidden && settings && settings.isOpen()) {
+    settings.syncLayout();
   }
 }
 
@@ -331,11 +414,10 @@ function mountGameSlot(container){
   modeTitle.textContent = "Mode";
   const modes = makeSegGroup([
     { id: "2p", label: "2P", onClick: () => sendAction(1, 0) },
-    { id: "4p-team", label: "4P Partners", onClick: () => sendAction(1, 1) },
-    { id: "4p-ffa", label: "4P FFA", onClick: () => sendAction(1, 2) },
+    { id: "4p_partners", label: "4P Partners", onClick: () => sendAction(1, 1) },
+    { id: "4p_ffa", label: "4P FFA", onClick: () => sendAction(1, 2) },
   ]);
   modes.wrap.setAttribute("aria-label", "Game mode");
-  modeGroup.append(modeTitle, modes.wrap);
 
   const seatsTitle = document.createElement("div");
   seatsTitle.className = "ngl-setting-name";
@@ -347,7 +429,7 @@ function mountGameSlot(container){
     { idx: 3, short: "E" },
   ];
   const seatsWrap = document.createElement("div");
-  seatsWrap.className = "k-seg-2";
+  seatsWrap.className = "k-seg-2 k-seats";
   seatsWrap.setAttribute("role", "group");
   seatsWrap.setAttribute("aria-label", "Players");
   const seatBtns = seatDefs.map((def, i) => {
@@ -360,15 +442,19 @@ function mountGameSlot(container){
     return b;
   });
 
-  const tabletopTitle = document.createElement("div");
-  tabletopTitle.className = "ngl-setting-name";
-  tabletopTitle.textContent = "Tabletop 2P Tilt";
-  const tabletop = makeSegGroup([
-    { id: "off", label: "Off", onClick: () => sendAction(17, 0) },
-    { id: "on", label: "Flip Tilt (2 Humans)", onClick: () => sendAction(17, 1) },
-  ], "k-seg-2");
-  tabletop.wrap.setAttribute("aria-label", "Tabletop 2P tilt");
-  modeGroup.append(seatsTitle, seatsWrap, tabletopTitle, tabletop.wrap);
+  const camTitle = document.createElement("div");
+  camTitle.className = "ngl-setting-name";
+  camTitle.textContent = "Turn Camera";
+  const cam = makeSegGroup([
+    { id: "fixed", label: "No Flip", onClick: () => sendAction(13, 0) },
+    { id: "rotate", label: "Rotate", onClick: () => sendAction(13, 1) },
+    { id: "tabletop", label: "Tabletop", onClick: () => sendAction(17, 1) },
+  ], "k-seg-3");
+  cam.wrap.setAttribute("aria-label", "Turn camera");
+  const camHint = document.createElement("p");
+  camHint.className = "ngl-setting-desc";
+
+  modeGroup.append(modeTitle, modes.wrap, seatsTitle, seatsWrap, camTitle, cam.wrap, camHint);
 
   const tuneGroup = document.createElement("div");
   tuneGroup.className = "ngl-group";
@@ -394,13 +480,19 @@ function mountGameSlot(container){
   ai.wrap.setAttribute("aria-label", "AI difficulty");
   tuneGroup.append(physTitle, physics.wrap, aiTitle, ai.wrap);
 
+  const applyNote = document.createElement("p");
+  applyNote.className = "k-apply-note";
+  applyNote.textContent = "Mode, players & physics apply on New Game.";
+  applyNote.hidden = true;
+
   const actions = document.createElement("div");
   actions.className = "k-actions-row";
-  const newBtn = document.createElement("button");
-  newBtn.type = "button";
-  newBtn.className = "ngl-btn ngl-btn-primary";
-  newBtn.textContent = "New Game";
-  newBtn.addEventListener("click", () => {
+  const startBtn = document.createElement("button");
+  startBtn.type = "button";
+  startBtn.className = "ngl-btn ngl-btn-primary";
+  startBtn.textContent = "Play";
+  startBtn.addEventListener("click", () => {
+    startingViaButton = true;
     sendAction(5, 0);
     settings.close();
   });
@@ -408,31 +500,147 @@ function mountGameSlot(container){
   rulesBtn.type = "button";
   rulesBtn.className = "ngl-btn ngl-btn-secondary";
   rulesBtn.textContent = "Rules";
-  rulesBtn.addEventListener("click", () => {
-    settings.close();
-    sendAction(6, 0);
-  });
-  actions.append(newBtn, rulesBtn);
+  rulesBtn.addEventListener("click", () => settings.setTab("rules"));
+  actions.append(startBtn, rulesBtn);
 
-  root.append(modeGroup, tuneGroup, actions);
+  root.append(modeGroup, tuneGroup, applyNote, actions);
   container.appendChild(root);
 
   gameSlotRefs = {
     modeBtns: modes.btns,
     physicsBtns: physics.btns,
     aiBtns: ai.btns,
-    tabletopBtns: tabletop.btns,
+    camBtns: cam.btns,
+    camHint,
     seatsWrap,
     seatBtns,
     seatDefs,
+    applyNote,
+    startBtn,
   };
   syncGameSlot();
+}
+
+function mountDisplaySlot(container){
+  const root = document.createElement("div");
+  root.className = "k-display-slot";
+
+  const viewGroup = document.createElement("div");
+  viewGroup.className = "ngl-group";
+  const viewTitle = document.createElement("div");
+  viewTitle.className = "ngl-setting-name";
+  viewTitle.textContent = "Board View";
+  const seg = makeSegGroup([
+    { id: "tilted", label: "Tilted", onClick: () => sendAction(18, 0) },
+    { id: "ortho", label: "Top-Down", onClick: () => sendAction(18, 1) },
+  ], "k-seg-2");
+  seg.wrap.setAttribute("aria-label", "Board view");
+  const viewHint = document.createElement("p");
+  viewHint.className = "ngl-setting-desc";
+  viewGroup.append(viewTitle, seg.wrap, viewHint);
+
+  const miscGroup = document.createElement("div");
+  miscGroup.className = "ngl-group";
+
+  const camRow = document.createElement("div");
+  camRow.className = "ngl-setting-row k-summary-row";
+  const camLabel = document.createElement("div");
+  camLabel.className = "ngl-setting-label";
+  const camName = document.createElement("span");
+  camName.className = "ngl-setting-name";
+  camName.textContent = "Turn Camera";
+  const camDesc = document.createElement("span");
+  camDesc.className = "ngl-setting-desc";
+  const camSummaryValue = document.createElement("span");
+  camSummaryValue.className = "k-summary-value";
+  camSummaryValue.textContent = "Rotate";
+  camDesc.append("Currently ", camSummaryValue, " (No Flip / Rotate / Tabletop)");
+  camLabel.append(camName, camDesc);
+  const camJumpBtn = document.createElement("button");
+  camJumpBtn.type = "button";
+  camJumpBtn.className = "ngl-btn ngl-btn-secondary k-link-btn";
+  camJumpBtn.textContent = "Change";
+  camJumpBtn.addEventListener("click", () => settings.setTab("game"));
+  camRow.append(camLabel, camJumpBtn);
+
+  const tipsRow = document.createElement("div");
+  tipsRow.className = "ngl-setting-row";
+  const tipsId = "korona-show-tips-switch";
+  const tipsLabel = document.createElement("label");
+  tipsLabel.className = "ngl-setting-label";
+  tipsLabel.setAttribute("for", tipsId);
+  const tipsName = document.createElement("span");
+  tipsName.className = "ngl-setting-name";
+  tipsName.textContent = "Show tips";
+  const tipsDesc = document.createElement("span");
+  tipsDesc.className = "ngl-setting-desc";
+  tipsDesc.textContent = "Show step-by-step coach tips on your next turn.";
+  tipsLabel.append(tipsName, tipsDesc);
+  const tipsSwitch = document.createElement("input");
+  tipsSwitch.type = "checkbox";
+  tipsSwitch.id = tipsId;
+  tipsSwitch.className = "ngl-switch";
+  tipsSwitch.setAttribute("switch", "");
+  tipsSwitch.setAttribute("role", "switch");
+  tipsSwitch.addEventListener("change", () => sendAction(19, tipsSwitch.checked ? 0 : 1));
+  tipsRow.append(tipsLabel, tipsSwitch);
+
+  miscGroup.append(camRow, tipsRow);
+  root.append(viewGroup, miscGroup);
+  container.appendChild(root);
+
+  displaySlotRefs = { viewBtns: seg.btns, viewHint, camSummaryValue, tipsSwitch };
+  syncDisplaySlot();
+}
+
+function mountRulesSlot(container){
+  const root = document.createElement("div");
+  root.className = "k-rules-slot";
+
+  const grid = document.createElement("div");
+  grid.className = "k-rules-grid";
+  for (const [heading, body] of RULES_SECTIONS) {
+    const card = document.createElement("section");
+    card.className = "k-rule-card";
+    const h = document.createElement("h2");
+    h.className = "k-rule-title";
+    h.textContent = heading;
+    const p = document.createElement("p");
+    p.className = "k-rule-body";
+    p.textContent = body;
+    card.append(h, p);
+    grid.appendChild(card);
+  }
+
+  const footer = document.createElement("div");
+  footer.className = "k-rules-footer";
+  const tipsBtn = document.createElement("button");
+  tipsBtn.type = "button";
+  tipsBtn.className = "ngl-btn ngl-btn-secondary";
+  tipsBtn.textContent = "Show tips";
+  tipsBtn.addEventListener("click", () => sendAction(15, 0));
+  const doneBtn = document.createElement("button");
+  doneBtn.type = "button";
+  doneBtn.className = "ngl-btn ngl-btn-primary";
+  doneBtn.textContent = "Back to Game";
+  doneBtn.addEventListener("click", () => {
+    const st = parseLatestState();
+    if (st.matchStarted) settings.close();
+    else settings.setTab("game");
+  });
+  footer.append(tipsBtn, doneBtn);
+
+  root.append(grid, footer);
+  container.appendChild(root);
+
+  rulesSlotRefs = { tipsBtn, doneBtn };
+  syncRulesSlot();
 }
 
 const settings = createGameSettings({
   gameId: "korona",
   title: "Korona",
-  subtitle: "v0.1.16 Preview",
+  subtitle: "v0.1.17 Preview",
   actions: [
     { id: "aimLeft", label: "Aim Left", defaultCodes: ["ArrowLeft", "KeyA"] },
     { id: "aimRight", label: "Aim Right", defaultCodes: ["ArrowRight", "KeyD"] },
@@ -443,9 +651,11 @@ const settings = createGameSettings({
     { id: "settings", label: "Settings / Menu", defaultCodes: ["Escape"] },
     { id: "mute", label: "Mute Audio", defaultCodes: ["Digit0"] },
   ],
-  audio: { enabled: true, defaultMuted: false, defaultVolume: 0.8 },
-  display: { themes: true },
+  audio: { enabled: true, defaultMuted: fallbackPrefs.muted, defaultVolume: fallbackPrefs.volume },
+  display: { themes: true, defaultTheme: fallbackPrefs.theme },
   gameSlot: mountGameSlot,
+  displaySlot: mountDisplaySlot,
+  rulesSlot: mountRulesSlot,
   onChange(snapshot, change) {
     if (!change || change.section === "audio" || change.section === "all") {
       syncAudioToWasm(snapshot.audio);
@@ -457,11 +667,14 @@ const settings = createGameSettings({
   onOpenChange(open) {
     clearHeldKeys();
     if (open) {
-      ensureDisplayViewControl();
       syncGameSlot();
-      syncDisplayViewControl();
-    } else if (ready) {
-      canvas.focus();
+    } else {
+      const st = parseLatestState();
+      if (!startingViaButton && st.matchStarted === false) {
+        sendAction(5, 0);
+      }
+      startingViaButton = false;
+      if (ready) canvas.focus();
     }
   },
 });
@@ -542,6 +755,10 @@ if (params.get("debug") === "1") {
       }
     },
     skipTeikkaus: function(){
+      if (settings.isOpen()) {
+        startingViaButton = true;
+        settings.close();
+      }
       if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
         window.wasm_exports.korona_debug_cmd(3, 0, 0);
       }
@@ -552,14 +769,12 @@ if (params.get("debug") === "1") {
       }
     },
     openRules: function(){
-      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
-        window.wasm_exports.korona_debug_cmd(5, 0, 0);
-      }
+      clearHeldKeys();
+      settings.open("rules");
     },
     openSetup: function(){
-      if (window.wasm_exports && typeof window.wasm_exports.korona_debug_cmd === "function") {
-        window.wasm_exports.korona_debug_cmd(6, 0, 0);
-      }
+      clearHeldKeys();
+      settings.open("game");
     },
     resetTips: function(){
       try { localStorage.removeItem("korona-tips-done"); } catch (e) {}
@@ -607,6 +822,12 @@ if (!hasGL) {
   window.addEventListener("keydown", function(e){
     if (settings.isCapturing()) return;
     if (settings.isOpen()) {
+      if (!e.repeat && e.code === "KeyH") {
+        e.preventDefault();
+        e.stopPropagation();
+        settings.close();
+        return;
+      }
       if (!e.repeat && settings.matchesAction(e, "settings") && e.code !== "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -752,7 +973,11 @@ if (!hasGL) {
         };
         io.env.korona_dark_mode = function(){ return isDark ? 1 : 0; };
         io.env.korona_reduced_motion = function(){ return isReducedMotion ? 1 : 0; };
-        io.env.korona_open_settings = function(){ clearHeldKeys(); settings.open("game"); };
+        io.env.korona_open_settings = function(tabCode){
+          clearHeldKeys();
+          const tabMap = ["game", "rules", "controls", "audio", "display"];
+          settings.open(tabMap[tabCode] || "game");
+        };
         io.env.korona_notify_muted = function(m){
           const b = !!m;
           if (settings.getAudio().muted !== b) settings.setMuted(b);
@@ -761,10 +986,11 @@ if (!hasGL) {
           ready = true;
           syncAudioToWasm(settings.getAudio());
           syncThemeToWasm(settings.getDisplay().theme);
+          // Open the unified Start / Settings dialog before fading out #load so there is zero HUD flash.
+          settings.open("game");
           loadEl.classList.add("done");
           loadEl.setAttribute("aria-hidden", "true");
           setTimeout(function(){ loadEl.style.display = "none"; }, 250);
-          canvas.focus();
         };
       }
     });
