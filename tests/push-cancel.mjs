@@ -129,7 +129,7 @@ const results = [];
     try {
       await page.goto(baseUrl + "?debug=1", { waitUntil: "domcontentloaded" });
       const badge = await page.locator(".badge").textContent().catch(() => "");
-      if (!badge.includes("v0.1.17")) errors.push("badge " + badge);
+      if (!badge.includes("v0.1.18")) errors.push("badge " + badge);
       await waitReady(page);
       await page.locator("dialog.ngl-settings-dialog .k-actions-row .ngl-btn-primary").click();
       await page.waitForTimeout(250);

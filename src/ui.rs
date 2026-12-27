@@ -4,14 +4,12 @@
 use crate::physics::PhysicsPreset;
 use crate::platform::push_json_str;
 use crate::rules::{
-    AiDifficulty, BannerTone, GameMode, MatchConfig, MatchPhase, MatchState, PieceColor, Seat,
-    BANNER_DURATION_S, MIN_SHOT_POWER,
+    AiDifficulty, BannerTone, GameMode, MatchConfig, MatchPhase, MatchState, PieceColor,
+    PlayerLevel, Seat, BANNER_DURATION_S,
 };
 use macroquad::color::Color;
 use macroquad::math::{vec2, Rect, Vec2};
-use macroquad::shapes::{
-    draw_circle, draw_circle_lines, draw_line, draw_rectangle, draw_triangle,
-};
+use macroquad::shapes::{draw_circle, draw_circle_lines, draw_line, draw_rectangle, draw_triangle};
 use macroquad::text::{
     draw_text_ex, load_ttf_font_from_bytes, measure_text, wrap_text, Font, TextParams,
 };
@@ -56,6 +54,7 @@ pub enum UiAction {
     SetTabletopTilt(bool),
     SetOrthoView(bool),
     SetTipsDone(bool),
+    SetPlayerLevel(PlayerLevel),
 }
 
 impl UiAction {
@@ -70,10 +69,7 @@ impl UiAction {
                 },
             ),
             UiAction::ToggleSeat(s) => (2, s as i32),
-            UiAction::SetAi(d) => (
-                3,
-                d.index(),
-            ),
+            UiAction::SetAi(d) => (3, d.index()),
             UiAction::SetPhysics(p) => (
                 4,
                 match p {
@@ -96,6 +92,7 @@ impl UiAction {
             UiAction::SetTabletopTilt(on) => (17, if on { 1 } else { 0 }),
             UiAction::SetOrthoView(on) => (18, if on { 1 } else { 0 }),
             UiAction::SetTipsDone(done) => (19, if done { 1 } else { 0 }),
+            UiAction::SetPlayerLevel(level) => (20, level.number() as i32),
         }
     }
 
@@ -128,6 +125,7 @@ impl UiAction {
             17 => Some(UiAction::SetTabletopTilt(arg != 0)),
             18 => Some(UiAction::SetOrthoView(arg != 0)),
             19 => Some(UiAction::SetTipsDone(arg != 0)),
+            20 => Some(UiAction::SetPlayerLevel(PlayerLevel::from_number(arg))),
             _ => None,
         }
     }
@@ -314,7 +312,9 @@ impl UiSystem {
     }
 
     pub fn is_over_cancel(&self, pt: Vec2) -> bool {
-        self.cancel_btn_rect.map(|r| r.contains(pt)).unwrap_or(false)
+        self.cancel_btn_rect
+            .map(|r| r.contains(pt))
+            .unwrap_or(false)
     }
 
     pub fn hit_test(&self, pt: Vec2) -> Option<UiAction> {
@@ -496,7 +496,14 @@ impl UiSystem {
             }
         };
 
-        self.draw_clamped_text(&counts_str, text_x, pill.y + 17.0, 13.0, max_text_w, pal.text);
+        self.draw_clamped_text(
+            &counts_str,
+            text_x,
+            pill.y + 17.0,
+            13.0,
+            max_text_w,
+            pal.text,
+        );
 
         // Second sub-line: highest-priority penalty/phase badge or preset/mode summary.
         let (sub_text, sub_col) = self.build_hud_subline(state, pal);
@@ -512,7 +519,16 @@ impl UiSystem {
         state: &MatchState,
         pal: &Palette,
     ) {
-        draw_rounded_box(pill, 12.0, pal.hud_bg, Some(if is_active { pal.primary } else { pal.card_border }));
+        draw_rounded_box(
+            pill,
+            12.0,
+            pal.hud_bg,
+            Some(if is_active {
+                pal.primary
+            } else {
+                pal.card_border
+            }),
+        );
         if is_active {
             draw_rounded_border(pill, 12.0, 1.8, pal.primary);
         }
@@ -541,14 +557,35 @@ impl UiSystem {
             let disc_cy = pill.y + pill.h * 0.5;
             draw_mini_holed_disc(vec2(disc_cx, disc_cy), 9.5, seat_color, pal.hud_bg);
             let text_rx = pill.x + pill.w - 33.0;
-            self.draw_clamped_text_180(&counts_str, text_rx, pill.y + pill.h - 17.0, 13.0, max_text_w, pal.text);
-            self.draw_clamped_text_180(&sub_text, text_rx, pill.y + pill.h - 34.0, 11.0, max_text_w, sub_col);
+            self.draw_clamped_text_180(
+                &counts_str,
+                text_rx,
+                pill.y + pill.h - 17.0,
+                13.0,
+                max_text_w,
+                pal.text,
+            );
+            self.draw_clamped_text_180(
+                &sub_text,
+                text_rx,
+                pill.y + pill.h - 34.0,
+                11.0,
+                max_text_w,
+                sub_col,
+            );
         } else {
             let disc_cx = pill.x + 17.0;
             let disc_cy = pill.y + pill.h * 0.5;
             draw_mini_holed_disc(vec2(disc_cx, disc_cy), 9.5, seat_color, pal.hud_bg);
             let text_x = pill.x + 33.0;
-            self.draw_clamped_text(&counts_str, text_x, pill.y + 17.0, 13.0, max_text_w, pal.text);
+            self.draw_clamped_text(
+                &counts_str,
+                text_x,
+                pill.y + 17.0,
+                13.0,
+                max_text_w,
+                pal.text,
+            );
             self.draw_clamped_text(&sub_text, text_x, pill.y + 34.0, 11.0, max_text_w, sub_col);
         }
     }
@@ -568,7 +605,8 @@ impl UiSystem {
             parts.push(u_label.to_owned());
             urgent = true;
         }
-        if is_active && state.catch_up_target_turns.is_some() && state.phase != MatchPhase::GameOver {
+        if is_active && state.catch_up_target_turns.is_some() && state.phase != MatchPhase::GameOver
+        {
             parts.push("Catch-up turn".to_owned());
             urgent = true;
         }
@@ -625,7 +663,10 @@ impl UiSystem {
                 pal.muted,
             )
         } else {
-            (parts.join(" · "), if urgent { pal.amber } else { pal.muted })
+            (
+                parts.join(" · "),
+                if urgent { pal.amber } else { pal.muted },
+            )
         }
     }
 
@@ -665,19 +706,48 @@ impl UiSystem {
 
             let text_w = card.w - 16.0;
             let row1 = banner_row1(state);
-            let msg_col = if ctx.status_strip_warn { status_col } else { pal.muted };
+            let msg_col = if ctx.status_strip_warn {
+                status_col
+            } else {
+                pal.muted
+            };
             if tabletop_north {
-                self.draw_clamped_text_180(&row1, card.x + card.w - 8.0, card.y + card.h - 20.0, 12.0, text_w, pal.text);
-                self.draw_clamped_text_180(status_msg, card.x + card.w - 8.0, card.y + card.h - 40.0, 11.5, text_w, msg_col);
+                self.draw_clamped_text_180(
+                    &row1,
+                    card.x + card.w - 8.0,
+                    card.y + card.h - 20.0,
+                    12.0,
+                    text_w,
+                    pal.text,
+                );
+                self.draw_clamped_text_180(
+                    status_msg,
+                    card.x + card.w - 8.0,
+                    card.y + card.h - 40.0,
+                    11.5,
+                    text_w,
+                    msg_col,
+                );
             } else {
                 self.draw_clamped_text(&row1, card.x + 8.0, card.y + 20.0, 12.0, text_w, pal.text);
-                self.draw_clamped_text(status_msg, card.x + 8.0, card.y + 40.0, 11.5, text_w, msg_col);
+                self.draw_clamped_text(
+                    status_msg,
+                    card.x + 8.0,
+                    card.y + 40.0,
+                    11.5,
+                    text_w,
+                    msg_col,
+                );
             }
             if ctx.aiming && self.power_readout_anchor.is_none() {
                 self.power_readout_anchor = Some(vec2(card.x + card.w - 24.0, card.y));
             }
             if show_power {
-                let py = if tabletop_north { card.y + 5.5 } else { card.y + card.h - 10.0 };
+                let py = if tabletop_north {
+                    card.y + 5.5
+                } else {
+                    card.y + card.h - 10.0
+                };
                 draw_power_bar(Rect::new(card.x + 8.0, py, card.w - 16.0, 4.5), power, pal);
             }
 
@@ -731,7 +801,11 @@ impl UiSystem {
             let has_cancel = ctx.aiming;
             let has_skip = !has_cancel && state.is_in_teikkaus() && !state.is_molo_uusinta;
             let right_btn_w = if has_cancel {
-                if sw < 400.0 { 78.0 } else { 88.0 }
+                if sw < 400.0 {
+                    78.0
+                } else {
+                    88.0
+                }
             } else if sw < 400.0 {
                 82.0
             } else {
@@ -752,13 +826,45 @@ impl UiSystem {
             draw_rounded_box(pill, 12.0, pal.hud_bg, Some(pal.card_border));
             let text_max_w = (pill.w - 20.0).max(96.0);
             let row1 = banner_row1(state);
-            let msg_col = if ctx.status_strip_warn { status_col } else { pal.muted };
-            if tabletop_north {
-                self.draw_clamped_text_180(&row1, pill.x + pill.w - 10.0, pill.y + pill.h - 20.0, 13.0, text_max_w, pal.text);
-                self.draw_clamped_text_180(status_msg, pill.x + pill.w - 10.0, pill.y + pill.h - 39.0, 12.0, text_max_w, msg_col);
+            let msg_col = if ctx.status_strip_warn {
+                status_col
             } else {
-                self.draw_clamped_text(&row1, pill.x + 10.0, pill.y + 20.0, 13.0, text_max_w, pal.text);
-                self.draw_clamped_text(status_msg, pill.x + 10.0, pill.y + 39.0, 12.0, text_max_w, msg_col);
+                pal.muted
+            };
+            if tabletop_north {
+                self.draw_clamped_text_180(
+                    &row1,
+                    pill.x + pill.w - 10.0,
+                    pill.y + pill.h - 20.0,
+                    13.0,
+                    text_max_w,
+                    pal.text,
+                );
+                self.draw_clamped_text_180(
+                    status_msg,
+                    pill.x + pill.w - 10.0,
+                    pill.y + pill.h - 39.0,
+                    12.0,
+                    text_max_w,
+                    msg_col,
+                );
+            } else {
+                self.draw_clamped_text(
+                    &row1,
+                    pill.x + 10.0,
+                    pill.y + 20.0,
+                    13.0,
+                    text_max_w,
+                    pal.text,
+                );
+                self.draw_clamped_text(
+                    status_msg,
+                    pill.x + 10.0,
+                    pill.y + 39.0,
+                    12.0,
+                    text_max_w,
+                    msg_col,
+                );
             }
 
             if ctx.aiming && self.power_readout_anchor.is_none() {
@@ -766,7 +872,11 @@ impl UiSystem {
             }
 
             if show_power {
-                let py = if tabletop_north { pill.y + 3.0 } else { pill.y + pill.h - 7.0 };
+                let py = if tabletop_north {
+                    pill.y + 3.0
+                } else {
+                    pill.y + pill.h - 7.0
+                };
                 draw_power_bar(Rect::new(pill.x + 10.0, py, pill.w - 20.0, 4.0), power, pal);
             }
 
@@ -793,11 +903,7 @@ impl UiSystem {
                 );
             } else if has_skip {
                 let r_skip = Rect::new(btn_x, bar_y, right_btn_w, BANNER_H);
-                let label = if sw < 400.0 {
-                    "Skip"
-                } else {
-                    "Skip Teikkaus"
-                };
+                let label = if sw < 400.0 { "Skip" } else { "Skip Teikkaus" };
                 self.draw_pill_button_rotated(
                     r_skip,
                     label,
@@ -1387,7 +1493,11 @@ impl UiSystem {
     ) {
         let two_human_2p = cfg.is_two_human_2p();
         self.draw_clamped_text(
-            if two_human_2p { "2P TABLE VIEW" } else { "ROTATE TO SHOOTER" },
+            if two_human_2p {
+                "2P TABLE VIEW"
+            } else {
+                "ROTATE TO SHOOTER"
+            },
             area.x + 2.0,
             area.y + 12.0,
             10.5,
@@ -1400,9 +1510,27 @@ impl UiSystem {
         if two_human_2p {
             let seg_w = (track.w - gap * 4.0) / 3.0;
             let items = [
-                (!cfg.tabletop_tilt && cfg.rotate_to_shooter, "Rotate", UiAction::SetRotateToShooter(true), "rotate-on", "2P table view: Rotate"),
-                (!cfg.tabletop_tilt && !cfg.rotate_to_shooter, "Fixed", UiAction::SetRotateToShooter(false), "rotate-off", "2P table view: Fixed"),
-                (cfg.tabletop_tilt, "Tabletop", UiAction::SetTabletopTilt(true), "tabletop-on", "2P table view: Tabletop tilt"),
+                (
+                    !cfg.tabletop_tilt && cfg.rotate_to_shooter,
+                    "Rotate",
+                    UiAction::SetRotateToShooter(true),
+                    "rotate-on",
+                    "2P table view: Rotate",
+                ),
+                (
+                    !cfg.tabletop_tilt && !cfg.rotate_to_shooter,
+                    "Fixed",
+                    UiAction::SetRotateToShooter(false),
+                    "rotate-off",
+                    "2P table view: Fixed",
+                ),
+                (
+                    cfg.tabletop_tilt,
+                    "Tabletop",
+                    UiAction::SetTabletopTilt(true),
+                    "tabletop-on",
+                    "2P table view: Tabletop tilt",
+                ),
             ];
             for (i, (selected, label, action, id, a11y)) in items.iter().enumerate() {
                 let rx = track.x + gap + i as f32 * (seg_w + gap);
@@ -1934,7 +2062,15 @@ impl UiSystem {
         self.draw_raw_text_rotated(text, x, y, px, color, 0.0);
     }
 
-    fn draw_raw_text_rotated(&self, text: &str, x: f32, y: f32, px: f32, color: Color, rotation: f32) {
+    fn draw_raw_text_rotated(
+        &self,
+        text: &str,
+        x: f32,
+        y: f32,
+        px: f32,
+        color: Color,
+        rotation: f32,
+    ) {
         let (font_size, font_scale) = self.text_metrics(px);
         draw_text_ex(
             text,
@@ -2195,7 +2331,12 @@ fn draw_rounded_border(rect: Rect, r: f32, thickness: f32, color: Color) {
     );
 
     let corners = [
-        (rect.x + r, rect.y + r, std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+        (
+            rect.x + r,
+            rect.y + r,
+            std::f32::consts::PI,
+            1.5 * std::f32::consts::PI,
+        ),
         (
             rect.x + rect.w - r,
             rect.y + r,

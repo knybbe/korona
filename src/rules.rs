@@ -425,7 +425,9 @@ pub fn power_from_pullback_px(pull_dist_px: f32, screen_w: f32, screen_h: f32) -
 
 /// Map a drag distance to power over an explicit full-power span (px), curve t^1.1.
 pub fn power_from_span(pull_dist_px: f32, full_span: f32) -> f32 {
-    (pull_dist_px.max(0.0) / full_span.max(1.0)).clamp(0.0, 1.0).powf(POWER_CURVE_EXP)
+    (pull_dist_px.max(0.0) / full_span.max(1.0))
+        .clamp(0.0, 1.0)
+        .powf(POWER_CURVE_EXP)
 }
 
 /// Push-forward cancel (v0.1.10): pushing the finger from the grab point toward the board
@@ -460,8 +462,20 @@ pub fn push_cancel_state(delta: Vec2, forward_dir: Vec2, cancel_span: f32) -> Pu
 
 /// Room (px) from `grab` to the screen edge along unit `dir`, minus a 2 px margin.
 pub fn room_along(grab: Vec2, dir: Vec2, sw: f32, sh: f32) -> f32 {
-    let tx = if dir.x > 1e-4 { (sw - 2.0 - grab.x) / dir.x } else if dir.x < -1e-4 { (grab.x - 2.0) / -dir.x } else { f32::INFINITY };
-    let ty = if dir.y > 1e-4 { (sh - 2.0 - grab.y) / dir.y } else if dir.y < -1e-4 { (grab.y - 2.0) / -dir.y } else { f32::INFINITY };
+    let tx = if dir.x > 1e-4 {
+        (sw - 2.0 - grab.x) / dir.x
+    } else if dir.x < -1e-4 {
+        (grab.x - 2.0) / -dir.x
+    } else {
+        f32::INFINITY
+    };
+    let ty = if dir.y > 1e-4 {
+        (sh - 2.0 - grab.y) / dir.y
+    } else if dir.y < -1e-4 {
+        (grab.y - 2.0) / -dir.y
+    } else {
+        f32::INFINITY
+    };
     tx.min(ty)
 }
 
@@ -470,11 +484,79 @@ pub fn is_release_cancelled(power01: f32) -> bool {
     power01 < MIN_SHOT_POWER
 }
 
+/// Player aim-guide level controlling the forward dotted line and target ring.
+/// The power arc behind the molo stays visible on all five levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerLevel {
+    Rookie = 1,
+    Casual = 2,
+    Club = 3,
+    Pro = 4,
+    Expert = 5,
+}
+
+impl PlayerLevel {
+    pub fn number(self) -> u8 {
+        self as u8
+    }
+
+    /// Unknown numbers fall back to Rookie (1).
+    pub fn from_number(n: i32) -> PlayerLevel {
+        match n {
+            2 => PlayerLevel::Casual,
+            3 => PlayerLevel::Club,
+            4 => PlayerLevel::Pro,
+            5 => PlayerLevel::Expert,
+            _ => PlayerLevel::Rookie,
+        }
+    }
+
+    pub fn from_pref(raw: &str) -> PlayerLevel {
+        match raw.trim() {
+            "2" => PlayerLevel::Casual,
+            "3" => PlayerLevel::Club,
+            "4" => PlayerLevel::Pro,
+            "5" => PlayerLevel::Expert,
+            _ => PlayerLevel::Rookie,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlayerLevel::Rookie => "Rookie",
+            PlayerLevel::Casual => "Casual",
+            PlayerLevel::Club => "Club",
+            PlayerLevel::Pro => "Pro",
+            PlayerLevel::Expert => "Expert",
+        }
+    }
+
+    /// Fraction of `max_trace` drawn as the forward dotted aim line.
+    pub fn guide_fraction(self) -> f32 {
+        match self {
+            PlayerLevel::Rookie => 1.0,
+            PlayerLevel::Casual => 0.60,
+            PlayerLevel::Club => 0.35,
+            PlayerLevel::Pro => 0.15,
+            PlayerLevel::Expert => 0.0,
+        }
+    }
+
+    pub fn show_target_ring(self) -> bool {
+        matches!(self, PlayerLevel::Rookie)
+    }
+
+    pub fn aim_guide_end(self, max_trace: f32) -> f32 {
+        max_trace.max(0.0) * self.guide_fraction()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MatchConfig {
     pub mode: GameMode,
     pub seat_human: [bool; 4],
     pub ai_difficulty: AiDifficulty,
+    pub player_level: PlayerLevel,
     pub physics_preset: PhysicsPreset,
     pub rotate_to_shooter: bool,
     pub tabletop_tilt: bool,
@@ -488,6 +570,7 @@ impl Default for MatchConfig {
             mode,
             seat_human: mode.default_human_seats(),
             ai_difficulty: AiDifficulty::Normal,
+            player_level: PlayerLevel::Rookie,
             physics_preset: PhysicsPreset::Realistic,
             rotate_to_shooter: true,
             tabletop_tilt: false,
@@ -537,9 +620,7 @@ impl MatchConfig {
 
     /// True when 2-Player mode has two human players (South and North).
     pub fn is_two_human_2p(&self) -> bool {
-        self.mode == GameMode::TwoPlayer
-            && self.is_human(Seat::South)
-            && self.is_human(Seat::North)
+        self.mode == GameMode::TwoPlayer && self.is_human(Seat::South) && self.is_human(Seat::North)
     }
 
     /// True when opposite-side Tabletop 2P tilt and dual-side stats are active.
@@ -936,7 +1017,10 @@ impl MatchState {
             if self.is_molo_uusinta {
                 self.declare_winner(
                     win_side,
-                    &format!("{} wins Molo-Uusinta!", self.config.mode.side_name(win_side)),
+                    &format!(
+                        "{} wins Molo-Uusinta!",
+                        self.config.mode.side_name(win_side)
+                    ),
                 );
             } else {
                 self.begin_round_play(win_side, win_seat, &msg);
@@ -1154,14 +1238,13 @@ impl MatchState {
         let min_sep = R_MOLO + R_DISC + 0.0005;
         let min_sep_sq = min_sep * min_sep;
 
-        let is_clear = |lx: f32| -> bool {
-            let p = seat.local_to_world(vec2(lx, -BASELINE_OFFSET));
-            !self
-                .world
-                .discs
-                .iter()
-                .any(|d| d.state == BodyState::OnBoard && d.pos.distance_squared(p) < min_sep_sq)
-        };
+        let is_clear =
+            |lx: f32| -> bool {
+                let p = seat.local_to_world(vec2(lx, -BASELINE_OFFSET));
+                !self.world.discs.iter().any(|d| {
+                    d.state == BodyState::OnBoard && d.pos.distance_squared(p) < min_sep_sq
+                })
+            };
 
         if is_clear(target_x) {
             return target_x;
@@ -1316,7 +1399,9 @@ impl MatchState {
         for _ in 0..4 {
             match self.post_shot.take() {
                 Some(PostShotState::Pause { .. }) => self.enter_post_shot_banner(),
-                Some(PostShotState::Banner { text, transition, .. }) => {
+                Some(PostShotState::Banner {
+                    text, transition, ..
+                }) => {
                     self.commit_transition(transition);
                     self.last_result = text;
                 }
@@ -1413,7 +1498,10 @@ impl MatchState {
             // Immediately restore any disturbed/pocketed/off-board pieces to pre-shot positions.
             let mut disturbed_ids = Vec::new();
             for d in &self.world.discs {
-                if self.world.report.disc_was_moved_or_hit(d.id, &self.world.discs)
+                if self
+                    .world
+                    .report
+                    .disc_was_moved_or_hit(d.id, &self.world.discs)
                     || d.state != BodyState::OnBoard
                 {
                     disturbed_ids.push(d.id);
@@ -1541,7 +1629,10 @@ impl MatchState {
                 self.pre_teikkaus_discs.clear();
                 self.declare_winner(
                     win_side,
-                    &format!("{} wins Molo-Uusinta!", self.config.mode.side_name(win_side)),
+                    &format!(
+                        "{} wins Molo-Uusinta!",
+                        self.config.mode.side_name(win_side)
+                    ),
                 );
                 return;
             }
@@ -1643,10 +1734,7 @@ impl MatchState {
         if self.config.mode == GameMode::TwoPlayer {
             mummo_created = self.update_mummos_after_shot(shooter_side, shooter_seat);
 
-            let owes_mummo = self
-                .mummos
-                .iter()
-                .any(|m| m.owed_by_side == shooter_side);
+            let owes_mummo = self.mummos.iter().any(|m| m.owed_by_side == shooter_side);
             if owes_mummo
                 && self.remaining_for_side(shooter_side) == 0
                 && self.debt[shooter_side as usize] == 0
@@ -1672,8 +1760,8 @@ impl MatchState {
         // Handle simultaneous/opponent last-piece pocketing per Kemistikilta §4.7:
         if !opp_cleared_this_stroke.is_empty() {
             for &opp_side in &opp_cleared_this_stroke {
-                let opp_had_fewer_turns =
-                    self.turns_started[opp_side as usize] < self.turns_started[shooter_side as usize];
+                let opp_had_fewer_turns = self.turns_started[opp_side as usize]
+                    < self.turns_started[shooter_side as usize];
                 if opp_had_fewer_turns {
                     let msg = format!(
                         "{} wins! (Opponent pocketed final piece)",
@@ -1830,7 +1918,10 @@ impl MatchState {
                 BannerTone::Warn,
             )
         } else {
-            (format!("Nothing pocketed - {next_turn}"), BannerTone::Neutral)
+            (
+                format!("Nothing pocketed - {next_turn}"),
+                BannerTone::Neutral,
+            )
         };
 
         self.banner_tone = tone;
@@ -1867,8 +1958,7 @@ impl MatchState {
                 .iter()
                 .find(|d| d.id == disc_id && d.state == BodyState::OnBoard)
             {
-                if is_in_pimea(d.pos, opp_seat)
-                    && !self.mummos.iter().any(|m| m.disc_id == disc_id)
+                if is_in_pimea(d.pos, opp_seat) && !self.mummos.iter().any(|m| m.disc_id == disc_id)
                 {
                     self.mummos.push(MummoObligation {
                         disc_id,
@@ -2249,7 +2339,11 @@ mod tests {
         m.settle_immediately();
 
         assert_eq!(m.remaining_for_side(0), 1);
-        assert_eq!(m.active_seat, Seat::South, "turn should continue on own pocket");
+        assert_eq!(
+            m.active_seat,
+            Seat::South,
+            "turn should continue on own pocket"
+        );
         assert_eq!(m.phase, MatchPhase::Aim);
     }
 
@@ -2292,7 +2386,11 @@ mod tests {
         let to_ne2 = (POCKETS[2] - m.world.molo.pos).normalize();
         m.execute_shot_world(to_ne2 * 2.3).unwrap();
         m.settle_immediately();
-        assert_eq!(m.remaining_for_side(0), 8, "1 pocketed piece returned on molo foul");
+        assert_eq!(
+            m.remaining_for_side(0),
+            8,
+            "1 pocketed piece returned on molo foul"
+        );
         assert_eq!(m.debt[0], 0);
     }
 
@@ -2401,10 +2499,7 @@ mod tests {
         m.execute_shot_world(vec2(0.0, 0.8)).unwrap();
         m.settle_immediately();
         assert!(m.mummos.is_empty(), "expired mummo should be cleared");
-        assert!(matches!(
-            m.world.discs[1].state,
-            BodyState::Pocketed { .. }
-        ));
+        assert!(matches!(m.world.discs[1].state, BodyState::Pocketed { .. }));
     }
 
     #[test]
@@ -2450,11 +2545,7 @@ mod tests {
         assert_eq!(m.uusinta, UusintaTier::Four);
         assert_eq!(m.remaining_for_side(0), 4);
         assert_eq!(m.remaining_for_side(1), 4);
-        assert_eq!(
-            m.active_seat,
-            Seat::North,
-            "player who tied starts Uusinta"
-        );
+        assert_eq!(m.active_seat, Seat::North, "player who tied starts Uusinta");
 
         // Simulate tying Uusinta(4) -> transitions to Uusinta(2) -> transitions to Uusinta(1).
         for expected_tier in [UusintaTier::Two, UusintaTier::One] {
@@ -2632,7 +2723,11 @@ mod tests {
         m1.execute_shot_world(dir * 2.15).unwrap();
         m1.settle_immediately();
         assert_eq!(m1.phase, MatchPhase::GameOver);
-        assert_eq!(m1.winner_side, Some(1), "opponent wins when starter pockets both last pieces");
+        assert_eq!(
+            m1.winner_side,
+            Some(1),
+            "opponent wins when starter pockets both last pieces"
+        );
 
         // 2. Non-starter (North, after South missed Turn 1) pockets both last pieces -> Uusinta!
         let mut m2 = new_2p_play();
@@ -2663,7 +2758,11 @@ mod tests {
         });
         m2.execute_shot_world(dir2 * 2.15).unwrap();
         m2.settle_immediately();
-        assert_eq!(m2.uusinta, UusintaTier::Four, "expected Uusinta when second player pockets both last pieces");
+        assert_eq!(
+            m2.uusinta,
+            UusintaTier::Four,
+            "expected Uusinta when second player pockets both last pieces"
+        );
     }
 
     #[test]
@@ -2742,11 +2841,32 @@ mod tests {
         assert_eq!(cfg.camera_target_seat(Seat::North), Seat::North);
 
         let mut cam = crate::render::BoardCamera::default();
-        cam.rebuild_camera_for_viewport(cfg.camera_target_seat(Seat::South), true, 0.0, 360.0, 780.0);
+        cam.rebuild_camera_for_viewport(
+            cfg.camera_target_seat(Seat::South),
+            true,
+            0.0,
+            360.0,
+            780.0,
+        );
         assert!(cam.angle_deg().abs() < 1e-3);
-        cam.rebuild_camera_for_viewport(cfg.camera_target_seat(Seat::North), false, 0.1, 360.0, 780.0);
-        assert!(cam.angle_deg() > 5.0 && cam.angle_deg() < 175.0, "expected smooth ease toward North");
-        cam.rebuild_camera_for_viewport(cfg.camera_target_seat(Seat::North), true, 0.0, 360.0, 780.0);
+        cam.rebuild_camera_for_viewport(
+            cfg.camera_target_seat(Seat::North),
+            false,
+            0.1,
+            360.0,
+            780.0,
+        );
+        assert!(
+            cam.angle_deg() > 5.0 && cam.angle_deg() < 175.0,
+            "expected smooth ease toward North"
+        );
+        cam.rebuild_camera_for_viewport(
+            cfg.camera_target_seat(Seat::North),
+            true,
+            0.0,
+            360.0,
+            780.0,
+        );
         assert!((cam.angle_deg() - 180.0).abs() < 1e-3);
 
         // Rotate Off: fixed on first human's side regardless of active shooter.
@@ -2796,7 +2916,10 @@ mod tests {
             for raw in [-160.0_f32, -85.0, -80.0, 0.0, 80.0, 85.0, 160.0] {
                 let dir = m.aim_direction_for(raw);
                 let local = seat.world_to_local(dir);
-                assert!(local.y >= min_fwd, "seat {seat:?} raw {raw} produced local {local:?}");
+                assert!(
+                    local.y >= min_fwd,
+                    "seat {seat:?} raw {raw} produced local {local:?}"
+                );
             }
         }
     }
@@ -2836,24 +2959,60 @@ mod tests {
         // Circular power is direction independent, incl. steep side shots.
         assert!((power_from_span(vec2(90.0, 0.0).length(), span) - 1.0).abs() < 1e-6);
         assert!((power_from_span(vec2(0.0, 90.0).length(), span) - 1.0).abs() < 1e-6);
-        assert_eq!(power_from_span(vec2(-30.0, 40.0).length(), span), power_from_span(vec2(50.0, 0.0).length(), span));
+        assert_eq!(
+            power_from_span(vec2(-30.0, 40.0).length(), span),
+            power_from_span(vec2(50.0, 0.0).length(), span)
+        );
         // Pulling back (down) or sideways never warns.
-        assert_eq!(push_cancel_state(vec2(0.0, 80.0), up, span), PushCancel::None);
-        assert_eq!(push_cancel_state(vec2(90.0, 0.0), up, span), PushCancel::None);
+        assert_eq!(
+            push_cancel_state(vec2(0.0, 80.0), up, span),
+            PushCancel::None
+        );
+        assert_eq!(
+            push_cancel_state(vec2(90.0, 0.0), up, span),
+            PushCancel::None
+        );
         // Steep side shot with small upward drift: no warn.
-        assert_eq!(push_cancel_state(vec2(85.0, -40.0), up, span), PushCancel::None);
+        assert_eq!(
+            push_cancel_state(vec2(85.0, -40.0), up, span),
+            PushCancel::None
+        );
         // Clear push up: warn, then reset at -100%.
-        assert_eq!(push_cancel_state(vec2(10.0, -40.0), up, span), PushCancel::Warn);
-        assert_eq!(push_cancel_state(vec2(0.0, -89.0), up, span), PushCancel::Warn);
-        assert_eq!(push_cancel_state(vec2(0.0, -90.0), up, span), PushCancel::Reset);
-        assert_eq!(push_cancel_state(vec2(40.0, -140.0), up, span), PushCancel::Reset);
+        assert_eq!(
+            push_cancel_state(vec2(10.0, -40.0), up, span),
+            PushCancel::Warn
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, -89.0), up, span),
+            PushCancel::Warn
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, -90.0), up, span),
+            PushCancel::Reset
+        );
+        assert_eq!(
+            push_cancel_state(vec2(40.0, -140.0), up, span),
+            PushCancel::Reset
+        );
         // Rotated seat (board flipped, forward points down / right on screen).
         let down = vec2(0.0, 1.0);
-        assert_eq!(push_cancel_state(vec2(0.0, -120.0), down, span), PushCancel::None);
-        assert_eq!(push_cancel_state(vec2(0.0, 95.0), down, span), PushCancel::Reset);
+        assert_eq!(
+            push_cancel_state(vec2(0.0, -120.0), down, span),
+            PushCancel::None
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, 95.0), down, span),
+            PushCancel::Reset
+        );
         let right = vec2(1.0, 0.0);
-        assert_eq!(push_cancel_state(vec2(50.0, 5.0), right, span), PushCancel::Warn);
-        assert_eq!(push_cancel_state(vec2(0.0, -95.0), right, span), PushCancel::None);
+        assert_eq!(
+            push_cancel_state(vec2(50.0, 5.0), right, span),
+            PushCancel::Warn
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, -95.0), right, span),
+            PushCancel::None
+        );
         // Room shrinks near the edge.
         assert!((room_along(vec2(100.0, 50.0), up, 360.0, 800.0) - 48.0).abs() < 1e-4);
     }
@@ -2897,20 +3056,31 @@ mod tests {
                 break;
             }
             m.step_frame(1.0 / 60.0);
-            if m.world.discs.iter().any(|d| matches!(d.state, BodyState::Pocketed { .. })) {
+            if m.world
+                .discs
+                .iter()
+                .any(|d| matches!(d.state, BodyState::Pocketed { .. }))
+            {
                 saw_raw_pocket_mid_shot = true;
             }
             assert_eq!(m.remaining_by_color(PieceColor::Red), 8);
             assert_eq!(m.pocketed_total_by_side, [0, 0, 0, 0]);
         }
-        assert!(saw_raw_pocket_mid_shot, "test setup must genuinely pocket a piece mid-teikkaus");
+        assert!(
+            saw_raw_pocket_mid_shot,
+            "test setup must genuinely pocket a piece mid-teikkaus"
+        );
         assert!(m.post_shot.is_none(), "v0.1.8: no blocking post-shot state");
         for (id, pre_pos) in &expected_positions {
             let d = m.world.discs.iter().find(|d| d.id == *id).unwrap();
             assert_eq!(d.state, BodyState::OnBoard);
             assert!(d.pos.distance(*pre_pos) < 1e-5, "disc {id} not restored");
         }
-        assert!(m.last_result.contains("disqualified (touched pieces)"), "row1: {}", m.last_result);
+        assert!(
+            m.last_result.contains("disqualified (touched pieces)"),
+            "row1: {}",
+            m.last_result
+        );
         assert_eq!(m.pocket_highlights, [0.0; 4]);
         assert_eq!(m.active_seat, Seat::North);
         assert_eq!(m.phase, MatchPhase::Teikkaus);
@@ -2920,13 +3090,44 @@ mod tests {
             m.step_frame(1.0 / 60.0);
         }
         assert!(
-            m.last_result.contains("You: disqualified (touched pieces)") && m.last_result.contains("cm - North starts"),
-            "unexpected summary: {}", m.last_result
+            m.last_result.contains("You: disqualified (touched pieces)")
+                && m.last_result.contains("cm - North starts"),
+            "unexpected summary: {}",
+            m.last_result
         );
         assert_eq!(m.phase, MatchPhase::Aim);
         assert_eq!(m.active_seat, Seat::North);
         assert_eq!(m.remaining_by_color(PieceColor::Red), 8);
         assert_eq!(m.pocketed_total_by_side, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn player_level_guide_fractions_and_ring_visibility() {
+        assert_eq!(PlayerLevel::Rookie.number(), 1);
+        assert_eq!(PlayerLevel::Casual.number(), 2);
+        assert_eq!(PlayerLevel::Club.number(), 3);
+        assert_eq!(PlayerLevel::Pro.number(), 4);
+        assert_eq!(PlayerLevel::Expert.number(), 5);
+
+        let expected = [
+            (PlayerLevel::Rookie, 1.0_f32, true),
+            (PlayerLevel::Casual, 0.60, false),
+            (PlayerLevel::Club, 0.35, false),
+            (PlayerLevel::Pro, 0.15, false),
+            (PlayerLevel::Expert, 0.0, false),
+        ];
+        for (lvl, frac, ring) in expected {
+            assert!((lvl.guide_fraction() - frac).abs() < 1e-6);
+            assert_eq!(lvl.show_target_ring(), ring);
+            assert!((lvl.aim_guide_end(0.70) - 0.70 * frac).abs() < 1e-6);
+            assert_eq!(PlayerLevel::from_number(lvl.number() as i32), lvl);
+            assert_eq!(PlayerLevel::from_pref(&lvl.number().to_string()), lvl);
+        }
+        assert_eq!(PlayerLevel::from_number(0), PlayerLevel::Rookie);
+        assert_eq!(PlayerLevel::from_number(99), PlayerLevel::Rookie);
+        assert_eq!(PlayerLevel::from_pref("invalid"), PlayerLevel::Rookie);
+        assert_eq!(PlayerLevel::from_pref(""), PlayerLevel::Rookie);
+        assert_eq!(MatchConfig::default().player_level, PlayerLevel::Rookie);
     }
 
     #[test]
@@ -2952,5 +3153,4 @@ mod tests {
         assert_eq!(AI_AIM_DURATION_S, 1.0);
         assert_eq!(POST_STOP_DELAY_S + BANNER_DURATION_S, 0.0);
     }
-
 }

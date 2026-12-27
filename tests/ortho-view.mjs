@@ -153,7 +153,7 @@ function checkBounds(errors, label, b) {
       await page.goto(url, { waitUntil: "domcontentloaded" });
       await waitForReady(page);
       const badge = await page.locator(".badge").textContent().catch(() => "");
-      if (!badge || !badge.includes("v0.1.17")) errors.push("Bad version badge: " + badge);
+      if (!badge || !badge.includes("v0.1.18")) errors.push("Bad version badge: " + badge);
       await page.evaluate(() => { try { localStorage.setItem("korona-tips-done", "1"); } catch {} });
 
       await openSettings(page);

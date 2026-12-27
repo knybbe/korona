@@ -3,12 +3,12 @@
 //! ivory molo, aim guide, and tapered birch cue stick.
 
 use crate::physics::{
-    pocket_cutout_start, BodyState, PocketDropEvent, BASELINE_HALF_SPAN, BASELINE_OFFSET,
-    CENTER_CIRCLE_R, CUE_BUTT_R, CUE_TIP_R, DISC_HEIGHT, DISC_HOLE_R, HALF_PLAY, MOLO_HEIGHT,
-    MOLO_HOLE_R, POCKETS, POCKET_COORD, RAIL_HEIGHT, RAIL_THICKNESS, R_DISC, R_MOLO, R_POCKET,
+    BodyState, PocketDropEvent, BASELINE_HALF_SPAN, BASELINE_OFFSET, CENTER_CIRCLE_R, CUE_BUTT_R,
+    CUE_TIP_R, DISC_HEIGHT, DISC_HOLE_R, HALF_PLAY, MOLO_HEIGHT, MOLO_HOLE_R, POCKETS,
+    POCKET_COORD, POCKET_MARGIN, RAIL_THICKNESS, R_DISC, R_MOLO, R_POCKET,
 };
 use crate::rules::{
-    MatchPhase, MatchState, PieceColor, Seat, HIGHLIGHT_DURATION_S, MIN_SHOT_POWER,
+    MatchPhase, MatchState, PieceColor, PlayerLevel, Seat, HIGHLIGHT_DURATION_S, MIN_SHOT_POWER,
 };
 
 /// Visual length of the rendered birch cue stick (`0.19 m`) so the entire stick at 100% pull
@@ -21,6 +21,12 @@ use macroquad::math::{vec2, vec3, vec4, Mat4, Vec2, Vec3};
 use macroquad::models::{draw_mesh, Mesh, Vertex};
 use macroquad::window::{clear_background, screen_height, screen_width};
 use std::f32::consts::{PI, TAU};
+
+/// Rendered rail height: kept lower than the physical 20 mm so tilted cameras never hide
+/// the near side of the corner pockets.
+const RAIL_VISUAL_HEIGHT: f32 = 0.012;
+/// Width of the plywood cut-edge ring drawn around each pocket hole.
+const POCKET_EDGE_RING: f32 = 0.0020;
 
 #[inline]
 pub fn board_to_world3(p: Vec2, h: f32) -> Vec3 {
@@ -226,13 +232,7 @@ impl BoardCamera {
             return;
         }
 
-        let elev_deg = if aspect < 0.65 {
-            64.0_f32
-        } else if compact_landscape {
-            57.5_f32
-        } else {
-            55.0_f32
-        };
+        let elev_deg = if aspect < 0.65 { 66.0_f32 } else { 62.0_f32 };
         let polar = (90.0_f32 - elev_deg).to_radians() * self.current_tilt;
         let fovy = 36.0_f32.to_radians();
         let tan_half = (fovy * 0.5).tan();
@@ -251,10 +251,10 @@ impl BoardCamera {
 
         let outer_half = HALF_PLAY + RAIL_THICKNESS;
         let corners = [
-            board_to_world3(vec2(-outer_half, -outer_half), RAIL_HEIGHT * 0.5),
-            board_to_world3(vec2(outer_half, -outer_half), RAIL_HEIGHT * 0.5),
-            board_to_world3(vec2(-outer_half, outer_half), RAIL_HEIGHT * 0.5),
-            board_to_world3(vec2(outer_half, outer_half), RAIL_HEIGHT * 0.5),
+            board_to_world3(vec2(-outer_half, -outer_half), RAIL_VISUAL_HEIGHT * 0.5),
+            board_to_world3(vec2(outer_half, -outer_half), RAIL_VISUAL_HEIGHT * 0.5),
+            board_to_world3(vec2(-outer_half, outer_half), RAIL_VISUAL_HEIGHT * 0.5),
+            board_to_world3(vec2(outer_half, outer_half), RAIL_VISUAL_HEIGHT * 0.5),
         ];
 
         // Iteratively solve target shift along up_dir so the projected outer board is strictly
@@ -291,6 +291,34 @@ impl BoardCamera {
         }
     }
 
+    /// Minimum visible birch strip (m) between any pocket's outer cut-edge ring and the near
+    /// rail's perspective occlusion, over all four pockets, for the current camera.
+    pub fn pocket_rail_clearance(&self) -> f32 {
+        if self.ortho {
+            return POCKET_MARGIN - POCKET_EDGE_RING;
+        }
+        let c = self.camera3d.position;
+        let mut worst = f32::INFINITY;
+        for p in POCKETS {
+            for i in 0..360 {
+                let a = i as f32 / 360.0 * TAU;
+                let q = p + vec2(a.cos(), a.sin()) * (R_POCKET + POCKET_EDGE_RING);
+                let d = c - board_to_world3(q, 0.0);
+                let horiz = (d.x * d.x + d.z * d.z).sqrt();
+                let dir = vec2(d.x, -d.z) / horiz;
+                let mut to_rail = f32::INFINITY;
+                for (comp, pos) in [(dir.x, q.x), (-dir.x, -q.x), (dir.y, q.y), (-dir.y, -q.y)] {
+                    if comp > 1e-6 {
+                        to_rail = to_rail.min((HALF_PLAY - pos) / comp);
+                    }
+                }
+                let occluded = RAIL_VISUAL_HEIGHT * horiz / d.y;
+                worst = worst.min(to_rail - occluded);
+            }
+        }
+        worst
+    }
+
     /// Projected screen-space edge lengths and vertical bounds of the outer board frame:
     /// `(top_width_px, bottom_width_px, left_height_px, right_height_px, min_y_px, max_y_px)`.
     pub fn board_screen_edges_for_viewport(
@@ -301,7 +329,7 @@ impl BoardCamera {
         let sw = raw_sw.max(1.0);
         let sh = raw_sh.max(1.0);
         let outer = HALF_PLAY + RAIL_THICKNESS;
-        let h = RAIL_HEIGHT * 0.5;
+        let h = RAIL_VISUAL_HEIGHT * 0.5;
         let nw = self.board_to_screen_for_viewport(vec2(-outer, outer), h, sw, sh);
         let ne = self.board_to_screen_for_viewport(vec2(outer, outer), h, sw, sh);
         let sw_c = self.board_to_screen_for_viewport(vec2(-outer, -outer), h, sw, sh);
@@ -318,7 +346,11 @@ impl BoardCamera {
     /// Projected screen-space metrics of the outer board frame:
     /// `(top_width_px, bottom_width_px, min_y_px, max_y_px)`.
     #[cfg(test)]
-    pub fn board_screen_bounds_for_viewport(&self, raw_sw: f32, raw_sh: f32) -> (f32, f32, f32, f32) {
+    pub fn board_screen_bounds_for_viewport(
+        &self,
+        raw_sw: f32,
+        raw_sh: f32,
+    ) -> (f32, f32, f32, f32) {
         let (top_w, bot_w, _left_h, _right_h, min_y, max_y) =
             self.board_screen_edges_for_viewport(raw_sw, raw_sh);
         (top_w, bot_w, min_y, max_y)
@@ -612,25 +644,30 @@ impl BoardRenderer {
             let alpha_main = (235.0 * fade * (0.55 + 0.45 * pulse)).round() as u8;
             let alpha_glow = (120.0 * fade * pulse).round() as u8;
             let p = POCKETS[pidx];
-            // Draw above the 20 mm corner rail bolster so the full 360-deg pocket ring is visible.
+            // Keep the flush highlight ring strictly inside the playfield rails.
+            let max_r = R_POCKET + POCKET_MARGIN - 0.0002;
+            let main_in = (R_POCKET - 0.0022).max(0.0);
+            let main_out = (R_POCKET + 0.0026 + expand * 0.35).min(max_r);
             push_flat_ring_2d(
                 batch.current(),
                 p,
-                R_POCKET - 0.0035 + expand,
-                R_POCKET + 0.0055 + expand,
-                RAIL_HEIGHT + 0.0014,
-                28,
+                main_in,
+                main_out,
+                0.00135,
+                40,
                 rgba(82, 214, 126, alpha_main),
             );
-            push_flat_ring_2d(
-                batch.current(),
-                p,
-                R_POCKET + 0.0055 + expand,
-                R_POCKET + 0.0135 + expand,
-                RAIL_HEIGHT + 0.0011,
-                28,
-                rgba(255, 232, 132, alpha_glow),
-            );
+            if main_out < max_r - 0.0002 {
+                push_flat_ring_2d(
+                    batch.current(),
+                    p,
+                    main_out,
+                    max_r,
+                    0.0011,
+                    40,
+                    rgba(255, 232, 132, alpha_glow),
+                );
+            }
         }
     }
 
@@ -659,8 +696,10 @@ impl BoardRenderer {
                 let cx = m_local.x + dir_x * (R_MOLO + 0.020);
                 if cx.abs() <= BASELINE_HALF_SPAN + 0.012 {
                     let tip = seat.local_to_world(vec2(cx + dir_x * 0.010, -BASELINE_OFFSET));
-                    let b1 = seat.local_to_world(vec2(cx - dir_x * 0.004, -BASELINE_OFFSET + 0.008));
-                    let b2 = seat.local_to_world(vec2(cx - dir_x * 0.004, -BASELINE_OFFSET - 0.008));
+                    let b1 =
+                        seat.local_to_world(vec2(cx - dir_x * 0.004, -BASELINE_OFFSET + 0.008));
+                    let b2 =
+                        seat.local_to_world(vec2(cx - dir_x * 0.004, -BASELINE_OFFSET - 0.008));
                     push_tri_3d(
                         batch.current(),
                         board_to_world3(tip, 0.0008),
@@ -672,54 +711,54 @@ impl BoardRenderer {
             }
         }
 
-        // Dotted forward aim line + power gauge arc around molo when aiming.
+        // Forward aim line + target ghost ring (scaled by player level) + power arc behind molo.
         if aim.show_aim && state.world.molo.visible {
             let molo_pos = state.world.molo.pos;
             let dir = state.aim_direction_for(aim.aim_angle_deg);
-            let max_trace = trace_aim_distance(state, molo_pos, dir);
+            let (guide_end, max_trace, show_ring) = aim_guide_extent(state, aim.aim_angle_deg);
 
-            let line_col = if aim.aim_clamped {
-                rgba(232, 138, 8, 235)
-            } else {
-                rgba(62, 36, 18, 178)
-            };
-            let mut s = R_MOLO + 0.010;
-            let dash = 0.018;
-            let gap = 0.013;
-            while s < max_trace {
-                let e = (s + dash).min(max_trace);
-                if e > s + 0.003 {
-                    let a = molo_pos + dir * s;
-                    let b = molo_pos + dir * e;
-                    push_ribbon_2d(batch.current(), a, b, 0.0030, 0.0009, line_col);
+            if guide_end > 0.0 {
+                let line_col = if aim.aim_clamped {
+                    rgba(232, 138, 8, 235)
+                } else {
+                    rgba(62, 36, 18, 178)
+                };
+                let mut s = GUIDE_DASH_START.min(guide_end - GUIDE_MIN_STUB).max(R_MOLO);
+                let dash = 0.018;
+                let gap = 0.013;
+                while s < guide_end {
+                    let e = (s + dash).min(guide_end);
+                    if e > s + 0.003 {
+                        let a = molo_pos + dir * s;
+                        let b = molo_pos + dir * e;
+                        push_ribbon_2d(batch.current(), a, b, 0.0030, 0.0009, line_col);
+                    }
+                    s += dash + gap;
                 }
-                s += dash + gap;
             }
 
-            // Target ghost ring at contact distance.
-            let ring_col = if aim.aim_clamped {
-                rgba(232, 138, 8, 225)
-            } else {
-                rgba(198, 40, 40, 145)
-            };
-            let end_pt = molo_pos + dir * max_trace;
-            push_flat_ring_2d(
-                batch.current(),
-                end_pt,
-                R_MOLO * 0.42,
-                R_MOLO * 0.56,
-                0.00095,
-                20,
-                ring_col,
-            );
-
-            // Power arc behind the molo (`0..100%` fills from warm gold to vermilion).
-            if aim.power01 >= MIN_SHOT_POWER {
-                let p_col = mix_color(
-                    rgba(218, 148, 24, 195),
-                    rgba(198, 40, 40, 220),
-                    aim.power01,
+            // Target ghost ring at contact distance (Rookie only).
+            if show_ring {
+                let ring_col = if aim.aim_clamped {
+                    rgba(232, 138, 8, 225)
+                } else {
+                    rgba(198, 40, 40, 145)
+                };
+                let end_pt = molo_pos + dir * max_trace;
+                push_flat_ring_2d(
+                    batch.current(),
+                    end_pt,
+                    R_MOLO * 0.42,
+                    R_MOLO * 0.56,
+                    0.00095,
+                    20,
+                    ring_col,
                 );
+            }
+
+            // Power arc behind the molo stays visible on all 5 player levels.
+            if aim.power01 >= MIN_SHOT_POWER {
+                let p_col = mix_color(rgba(218, 148, 24, 195), rgba(198, 40, 40, 220), aim.power01);
                 let sweep = PI * 0.72 * aim.power01.clamp(0.0, 1.0);
                 let center_ang = dir.y.atan2(dir.x) + PI; // behind molo
                 push_arc_2d(
@@ -953,6 +992,28 @@ fn piece_palette(color: PieceColor) -> (Color, f32) {
     }
 }
 
+/// Distance from the molo centre where the forward guide's first dash begins.
+const GUIDE_DASH_START: f32 = R_MOLO + 0.010;
+/// Shortest visible forward stub for trimmed (non-Expert) guides.
+const GUIDE_MIN_STUB: f32 = 0.008;
+
+/// Forward guide length, first-contact distance, and target-ring visibility for the active shooter.
+/// The player level only trims human guides; AI previews always show the full line.
+pub fn aim_guide_extent(state: &MatchState, aim_angle_deg: f32) -> (f32, f32, bool) {
+    let dir = state.aim_direction_for(aim_angle_deg);
+    let max_trace = trace_aim_distance(state, state.world.molo.pos, dir);
+    let level = if state.is_active_human() {
+        state.config.player_level
+    } else {
+        PlayerLevel::Rookie
+    };
+    let mut end = level.aim_guide_end(max_trace);
+    if end > 0.0 {
+        end = end.max(max_trace.min(GUIDE_DASH_START + GUIDE_MIN_STUB));
+    }
+    (end, max_trace, level.show_target_ring())
+}
+
 fn trace_aim_distance(state: &MatchState, start: Vec2, dir: Vec2) -> f32 {
     let mut best = 0.85_f32;
     let limit = HALF_PLAY - R_MOLO;
@@ -995,7 +1056,7 @@ fn build_static_board_meshes() -> Vec<Mesh> {
     let mut batch = MeshBatch::new();
 
     let outer_h = (HALF_PLAY + RAIL_THICKNESS).min(crate::physics::BOARD_OUTER * 0.5); // 0.4572 m
-    let inner_cut = 0.355_f32; // inner birch boundary clear of `0.418 - 0.0425 = 0.3755`
+    let inner_cut = POCKET_COORD - R_POCKET - 0.008; // clear of pocket inner edge (0.3375 m)
 
     // 1. Soft layered table shadow under the board plinth (`Y = -0.025`).
     for (pad, alpha) in [(0.042_f32, 26u8), (0.024, 42), (0.010, 65)] {
@@ -1018,16 +1079,13 @@ fn build_static_board_meshes() -> Vec<Mesh> {
         rgb(118, 76, 32),
     );
 
-    // 3. Four recessed dark corner pocket wells (`Y = -0.022 .. 0.0`).
-    let pocket_floor = rgb(32, 20, 13);
-    let pocket_wall = rgb(44, 27, 17);
+    // 3. Four flush Finnish birch catch-box (purkki) corner pocket wells (`Y = -0.022 .. 0.0`).
     for p in POCKETS {
-        push_flat_disc_2d(batch.current(), p, R_POCKET, -0.022, 28, pocket_floor);
-        push_cylinder_wall(batch.current(), p, R_POCKET, -0.022, 0.0002, 28, pocket_wall, true);
+        build_birch_pocket_box(batch.current(), p);
     }
 
     // 4. Varnished Finnish birch playfield (`Y = 0.0`) with procedural grain planks
-    //    and 4 genuine circular corner-pocket holes!
+    //    and 4 clean flush circular corner-pocket holes strictly inside the rails.
     let birch_a = rgb(228, 195, 137); // `#e4c389`
     let birch_b = rgb(219, 182, 121);
     let planks = 18usize;
@@ -1036,10 +1094,14 @@ fn build_static_board_meshes() -> Vec<Mesh> {
         let x1 = -inner_cut + (2.0 * inner_cut) * ((i + 1) as f32 / planks as f32);
         let wave = ((i as f32 * 1.7).sin() * 0.5 + 0.5) * 0.65;
         let col = mix_color(birch_a, birch_b, wave);
-        // Central + North + South plank span (`-HALF_PLAY .. +HALF_PLAY` along Y within `-inner_cut..inner_cut` X!)
-        push_flat_quad_y(batch.current(), vec2(x0, -HALF_PLAY), vec2(x1, HALF_PLAY), 0.0, col);
+        push_flat_quad_y(
+            batch.current(),
+            vec2(x0, -HALF_PLAY),
+            vec2(x1, HALF_PLAY),
+            0.0,
+            col,
+        );
     }
-    // West and East side birch strips (`-inner_cut .. +inner_cut` along Y)
     push_flat_quad_y(
         batch.current(),
         vec2(-HALF_PLAY, -inner_cut),
@@ -1055,79 +1117,56 @@ fn build_static_board_meshes() -> Vec<Mesh> {
         mix_color(birch_a, birch_b, 0.45),
     );
 
-    // Corner birch patches `[sx*inner_cut .. sx*HALF_PLAY] x [sy*inner_cut .. sy*HALF_PLAY]`
-    // perforated by the circular pocket opening `R_POCKET` at `(sx*POCKET_COORD, sy*POCKET_COORD)`.
+    // Corner birch patches perforated by the full circular pocket hole `R_POCKET` at `POCKETS`.
     let corner_col = mix_color(birch_a, birch_b, 0.40);
     for &(sx, sy) in &[(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
         build_perforated_corner_patch(batch.current(), sx, sy, inner_cut, corner_col);
-        // Turned dark-birch pocket rim lip around the inner arc of each pocket opening.
-        let p = vec2(sx * POCKET_COORD, sy * POCKET_COORD);
-        let segs = 28usize;
-        for k in 0..segs {
-            let a0 = (k as f32 / segs as f32) * TAU;
-            let a1 = ((k + 1) as f32 / segs as f32) * TAU;
-            let m = (a0 + a1) * 0.5;
-            let test = p + vec2(m.cos(), m.sin()) * (R_POCKET + 0.002);
-            if test.x.abs() <= HALF_PLAY + 0.001 && test.y.abs() <= HALF_PLAY + 0.001 {
-                push_arc_2d(
-                    batch.current(),
-                    p,
-                    R_POCKET,
-                    R_POCKET + 0.0032,
-                    a0,
-                    a1,
-                    0.00045,
-                    1,
-                    rgb(112, 70, 30),
-                );
-            }
-        }
     }
 
     // Subtle procedural birch wood-grain veins (`Y = 0.00022`).
     let grain_col = rgba(190, 146, 84, 72);
     for g in 0..22 {
         let frac = (g as f32 + 0.5) / 22.0;
-        let x = -0.35 + frac * 0.70 + ((g as f32 * 2.3).sin() * 0.008);
-        let y_span = if x.abs() < 0.34 { 0.42 } else { 0.33 };
+        let x = -0.34 + frac * 0.68 + ((g as f32 * 2.3).sin() * 0.006);
+        let y_span = if x.abs() < 0.33 { 0.42 } else { 0.32 };
         push_ribbon_2d(
             batch.current(),
             vec2(x, -y_span),
-            vec2(x + ((g as f32 * 1.1).cos() * 0.012), y_span),
+            vec2(x + ((g as f32 * 1.1).cos() * 0.010), y_span),
             0.0016,
             0.00022,
             grain_col,
         );
     }
 
-    // Subtle ambient occlusion strip along the inner base of the 4 straight rails.
-    let cutout = pocket_cutout_start();
-    let ao = rgba(70, 42, 16, 48);
+    // Subtle ambient occlusion strip hugging the 4 continuous inner rails (narrower than pocket margin).
+    let ao_w = 0.0044_f32;
+    let ao = rgba(70, 42, 16, 44);
     push_flat_quad_y(
         batch.current(),
-        vec2(-cutout, HALF_PLAY - 0.009),
-        vec2(cutout, HALF_PLAY),
+        vec2(-HALF_PLAY, HALF_PLAY - ao_w),
+        vec2(HALF_PLAY, HALF_PLAY),
         0.0003,
         ao,
     );
     push_flat_quad_y(
         batch.current(),
-        vec2(-cutout, -HALF_PLAY),
-        vec2(cutout, -HALF_PLAY + 0.009),
+        vec2(-HALF_PLAY, -HALF_PLAY),
+        vec2(HALF_PLAY, -HALF_PLAY + ao_w),
         0.0003,
         ao,
     );
     push_flat_quad_y(
         batch.current(),
-        vec2(-HALF_PLAY, -cutout),
-        vec2(-HALF_PLAY + 0.009, cutout),
+        vec2(-HALF_PLAY, -HALF_PLAY),
+        vec2(-HALF_PLAY + ao_w, HALF_PLAY),
         0.0003,
         ao,
     );
     push_flat_quad_y(
         batch.current(),
-        vec2(HALF_PLAY - 0.009, -cutout),
-        vec2(HALF_PLAY, cutout),
+        vec2(HALF_PLAY - ao_w, -HALF_PLAY),
+        vec2(HALF_PLAY, HALF_PLAY),
         0.0003,
         ao,
     );
@@ -1172,223 +1211,405 @@ fn build_static_board_meshes() -> Vec<Mesh> {
         push_ribbon_2d(batch.current(), t0, t1, line_w, mark_y, ink);
     }
 
-    // 6. Raised 3D honey-varnished birch rails (`Y = 0.0 .. +0.020 m`).
+    // 6. Continuous, unbroken 90° mitered birch outer frame rails (`Y = 0.0 .. RAIL_VISUAL_HEIGHT`).
     let rail_base = rgb(181, 127, 61); // `#b57f3d`
-    // North & South rail beams:
-    push_shaded_box(
+    build_mitered_rails(
         batch.current(),
-        vec2(-cutout, HALF_PLAY),
-        vec2(cutout, outer_h),
-        0.0,
-        RAIL_HEIGHT,
-        rail_base,
-    );
-    push_shaded_box(
-        batch.current(),
-        vec2(-cutout, -outer_h),
-        vec2(cutout, -HALF_PLAY),
-        0.0,
-        RAIL_HEIGHT,
-        rail_base,
-    );
-    // West & East rail beams:
-    push_shaded_box(
-        batch.current(),
-        vec2(-outer_h, -cutout),
-        vec2(-HALF_PLAY, cutout),
-        0.0,
-        RAIL_HEIGHT,
-        rail_base,
-    );
-    push_shaded_box(
-        batch.current(),
-        vec2(HALF_PLAY, -cutout),
-        vec2(outer_h, cutout),
-        0.0,
-        RAIL_HEIGHT,
+        HALF_PLAY,
+        outer_h,
+        RAIL_VISUAL_HEIGHT,
         rail_base,
     );
 
-    // Rail midpoint ticks inlaid on top of all 4 rails (`Y = RAIL_HEIGHT + 0.0003`).
+    // Rail midpoint ticks inlaid on top of all 4 rails (`Y = RAIL_VISUAL_HEIGHT + 0.0003`).
     for seat in Seat::ALL {
         let r0 = seat.local_to_world(vec2(0.0, HALF_PLAY + 0.002));
         let r1 = seat.local_to_world(vec2(0.0, outer_h - 0.002));
-        push_ribbon_2d(batch.current(), r0, r1, 0.0026, RAIL_HEIGHT + 0.0003, ink);
-    }
-
-    // Rounded corner bolsters wrapping each corner pocket from `R_POCKET` out to `outer_h`.
-    for &(sx, sy) in &[(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-        build_corner_bolster(batch.current(), sx, sy, cutout, outer_h, rail_base);
+        push_ribbon_2d(
+            batch.current(),
+            r0,
+            r1,
+            0.0026,
+            RAIL_VISUAL_HEIGHT + 0.0003,
+            ink,
+        );
     }
 
     batch.chunks
 }
 
-fn build_perforated_corner_patch(
+#[allow(clippy::too_many_arguments)]
+fn push_colored_quad_3d(
     mesh: &mut Mesh,
-    sx: f32,
-    sy: f32,
-    inner_cut: f32,
-    color: Color,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    d: Vec3,
+    ca: Color,
+    cb: Color,
+    cc: Color,
+    cd: Color,
 ) {
-    let center = vec2(sx * POCKET_COORD, sy * POCKET_COORD);
-    let anchor = vec2(sx * inner_cut, sy * inner_cut);
-
-    // Exact angular half-span from inward diagonal to the two rail jaws `(±cutout, ±HALF_PLAY)`.
-    let half_span = std::f32::consts::FRAC_PI_4 + (crate::physics::POCKET_INSET / R_POCKET).asin();
-    let base_angle = (anchor.y - center.y).atan2(anchor.x - center.x);
-    let steps = 20usize;
-    let mut arc_pts: Vec<Vec2> = Vec::with_capacity(steps + 1);
-
-    for i in 0..=steps {
-        let frac = (i as f32 / steps as f32) * 2.0 - 1.0;
-        let ang = base_angle + frac * half_span;
-        let mut p = center + vec2(ang.cos(), ang.sin()) * R_POCKET;
-        p.x = (p.x * sx).clamp(inner_cut, HALF_PLAY) * sx;
-        p.y = (p.y * sy).clamp(inner_cut, HALF_PLAY) * sy;
-        arc_pts.push(p);
+    let base = mesh.vertices.len() as u16;
+    for (p, col) in [(a, ca), (b, cb), (c, cc), (d, cd)] {
+        mesh.vertices.push(Vertex {
+            position: p,
+            uv: Vec2::ZERO,
+            color: col.into(),
+            normal: vec4(0.0, 1.0, 0.0, 0.0),
+        });
     }
-
-    // Fan triangles from `anchor` and the two inner edges so the `[inner_cut..HALF_PLAY]^2` corner
-    // outside `R_POCKET` is completely covered while the circular pocket mouth stays open!
-    let mid = arc_pts.len() / 2;
-    let edge_a = vec2(arc_pts[0].x, sy * inner_cut);
-    let edge_b = vec2(sx * inner_cut, arc_pts[0].y);
-    // Determine which side `arc_pts[0]` lies on (`|x| == HALF_PLAY` vs `|y| == HALF_PLAY`).
-    let first_is_x_rail = (arc_pts[0].x.abs() - HALF_PLAY).abs() < (arc_pts[0].y.abs() - HALF_PLAY).abs();
-    let corner_side_0 = if first_is_x_rail {
-        vec2(sx * HALF_PLAY, sy * inner_cut)
-    } else {
-        vec2(sx * inner_cut, sy * HALF_PLAY)
-    };
-    let corner_side_1 = if first_is_x_rail {
-        vec2(sx * inner_cut, sy * HALF_PLAY)
-    } else {
-        vec2(sx * HALF_PLAY, sy * inner_cut)
-    };
-    let _ = (edge_a, edge_b);
-
-    push_tri_2d_y(mesh, anchor, corner_side_0, arc_pts[0], 0.0, color);
-    for i in 0..mid {
-        push_tri_2d_y(mesh, anchor, arc_pts[i], arc_pts[i + 1], 0.0, color);
-    }
-    for i in mid..(arc_pts.len() - 1) {
-        push_tri_2d_y(mesh, anchor, arc_pts[i], arc_pts[i + 1], 0.0, color);
-    }
-    push_tri_2d_y(
-        mesh,
-        anchor,
-        *arc_pts.last().unwrap(),
-        corner_side_1,
-        0.0,
-        color,
-    );
+    mesh.indices
+        .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
-fn build_corner_bolster(
-    mesh: &mut Mesh,
-    sx: f32,
-    sy: f32,
-    cutout: f32,
-    outer_h: f32,
-    base: Color,
-) {
-    let p_center = vec2(sx * POCKET_COORD, sy * POCKET_COORD);
-    // Angle range from one rail jaw `(sx * cutout, sy * HALF_PLAY)` around the outside corner to `(sx * HALF_PLAY, sy * cutout)`.
-    let j_a = vec2(sx * cutout, sy * HALF_PLAY);
-    let j_b = vec2(sx * HALF_PLAY, sy * cutout);
-    let mut a0 = (j_a.y - p_center.y).atan2(j_a.x - p_center.x);
-    let mut a1 = (j_b.y - p_center.y).atan2(j_b.x - p_center.x);
+/// Smooth shaded solid-birch wooden catch box (`purkki`) recessed flush inside a circular corner hole.
+/// Top-left directional light shades the upper-left interior wall and floor warmer/darker, while
+/// lower-right walls and floor catch soft warm light.
+fn build_birch_pocket_box(mesh: &mut Mesh, center: Vec2) {
+    let segs = 64usize;
+    let y_floor = -0.022_f32;
+    let y_ply = -0.0032_f32;
+    let y_top = 0.00005_f32;
+    let light_axis = vec2(
+        std::f32::consts::FRAC_1_SQRT_2,
+        -std::f32::consts::FRAC_1_SQRT_2,
+    ); // +1 at bottom-right (lit), -1 at top-left (shadow)
 
-    // Choose the outer reflex arc (spanning ~200° around the outer corner `(sx, sy)`).
-    let outward_ang = sy.atan2(sx);
-    while (a0 - outward_ang) > PI {
-        a0 -= TAU;
-    }
-    while (a0 - outward_ang) < -PI {
-        a0 += TAU;
-    }
-    while (a1 - outward_ang) > PI {
-        a1 -= TAU;
-    }
-    while (a1 - outward_ang) < -PI {
-        a1 += TAU;
-    }
-    if a0 > a1 {
-        std::mem::swap(&mut a0, &mut a1);
+    let floor_col = |offset_unit: Vec2| -> Color {
+        let lit = (offset_unit.dot(light_axis) * 0.5 + 0.5).clamp(0.0, 1.0);
+        let base = mix_color(rgb(88, 63, 36), rgb(168, 129, 79), lit.powf(0.85));
+        let r = offset_unit.length();
+        let ao = 1.0 - 0.25 * r.powf(2.2) * (1.0 - 0.42 * lit);
+        scale_rgb(base, ao)
+    };
+
+    let wall_bot_col = |u: Vec2| -> Color {
+        let lit = (u.dot(light_axis) * 0.5 + 0.5).clamp(0.0, 1.0);
+        mix_color(rgb(74, 53, 30), rgb(146, 112, 68), lit.powf(0.9))
+    };
+
+    let wall_mid_col = |u: Vec2| -> Color {
+        let lit = (u.dot(light_axis) * 0.5 + 0.5).clamp(0.0, 1.0);
+        mix_color(rgb(96, 70, 40), rgb(174, 136, 86), lit.powf(0.9))
+    };
+
+    let wall_ply_col = |u: Vec2| -> Color {
+        let lit = (u.dot(light_axis) * 0.5 + 0.5).clamp(0.0, 1.0);
+        mix_color(rgb(138, 104, 62), rgb(206, 166, 109), lit)
+    };
+
+    let edge_ring_col = |u: Vec2| -> Color {
+        let lit = (u.dot(light_axis) * 0.5 + 0.5).clamp(0.0, 1.0);
+        mix_color(rgb(168, 129, 77), rgb(214, 176, 116), lit)
+    };
+
+    // 1. Shaded wooden box floor (3 concentric rings for silky radial + directional gradient).
+    let ring_radii = [0.0_f32, 0.42, 0.76, 1.0];
+    for r_idx in 0..(ring_radii.len() - 1) {
+        let r0 = ring_radii[r_idx];
+        let r1 = ring_radii[r_idx + 1];
+        for i in 0..segs {
+            let a0 = (i as f32 / segs as f32) * TAU;
+            let a1 = ((i + 1) as f32 / segs as f32) * TAU;
+            let d0 = vec2(a0.cos(), a0.sin());
+            let d1 = vec2(a1.cos(), a1.sin());
+            let u00 = d0 * r0;
+            let u01 = d1 * r0;
+            let u10 = d0 * r1;
+            let u11 = d1 * r1;
+            if r0 == 0.0 {
+                let base = mesh.vertices.len() as u16;
+                for (u, col) in [
+                    (Vec2::ZERO, floor_col(Vec2::ZERO)),
+                    (u10, floor_col(u10)),
+                    (u11, floor_col(u11)),
+                ] {
+                    mesh.vertices.push(Vertex {
+                        position: board_to_world3(center + u * R_POCKET, y_floor),
+                        uv: Vec2::ZERO,
+                        color: col.into(),
+                        normal: vec4(0.0, 1.0, 0.0, 0.0),
+                    });
+                }
+                mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+            } else {
+                push_colored_quad_3d(
+                    mesh,
+                    board_to_world3(center + u00 * R_POCKET, y_floor),
+                    board_to_world3(center + u10 * R_POCKET, y_floor),
+                    board_to_world3(center + u11 * R_POCKET, y_floor),
+                    board_to_world3(center + u01 * R_POCKET, y_floor),
+                    floor_col(u00),
+                    floor_col(u10),
+                    floor_col(u11),
+                    floor_col(u01),
+                );
+            }
+        }
     }
 
-    let steps = 16usize;
-    let top_col = shade_normal(base, vec3(0.0, 1.0, 0.0), 0.76, 0.30, 0.10);
+    // 2. Smooth shaded birch interior cylinder wall + upper plywood cut band.
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * TAU;
+        let d0 = vec2(a0.cos(), a0.sin());
+        let d1 = vec2(a1.cos(), a1.sin());
+        let p0 = center + d0 * R_POCKET;
+        let p1 = center + d1 * R_POCKET;
 
-    for i in 0..steps {
-        let t0 = a0 + (a1 - a0) * (i as f32 / steps as f32);
-        let t1 = a0 + (a1 - a0) * ((i + 1) as f32 / steps as f32);
-        let in0 = p_center + vec2(t0.cos(), t0.sin()) * R_POCKET;
-        let in1 = p_center + vec2(t1.cos(), t1.sin()) * R_POCKET;
-
-        // Outer rounded square perimeter clamp at `outer_h` with `16 mm` corner radius:
-        let out0 = project_to_rounded_outer(p_center, t0, outer_h, 0.018);
-        let out1 = project_to_rounded_outer(p_center, t1, outer_h, 0.018);
-
-        // Top bolster face:
-        push_quad_3d(
+        push_colored_quad_3d(
             mesh,
-            board_to_world3(in0, RAIL_HEIGHT),
-            board_to_world3(out0, RAIL_HEIGHT),
-            board_to_world3(out1, RAIL_HEIGHT),
-            board_to_world3(in1, RAIL_HEIGHT),
-            top_col,
+            board_to_world3(p0, y_floor),
+            board_to_world3(p1, y_floor),
+            board_to_world3(p1, y_ply),
+            board_to_world3(p0, y_ply),
+            wall_bot_col(d0),
+            wall_bot_col(d1),
+            wall_mid_col(d1),
+            wall_mid_col(d0),
+        );
+        push_colored_quad_3d(
+            mesh,
+            board_to_world3(p0, y_ply),
+            board_to_world3(p1, y_ply),
+            board_to_world3(p1, y_top),
+            board_to_world3(p0, y_top),
+            wall_ply_col(d0),
+            wall_ply_col(d1),
+            edge_ring_col(d1),
+            edge_ring_col(d0),
         );
 
-        // Inner pocket-mouth wall (`0 .. RAIL_HEIGHT`):
-        let tm = (t0 + t1) * 0.5;
-        let n_in = vec3(-tm.cos(), 0.15, tm.sin()).normalize();
-        let in_col = shade_normal(base, n_in, 0.45, 0.42, 0.0);
+        // Thin flush birch plywood cut-edge band on top surface (no raised collar/rim).
+        let r_out = R_POCKET + POCKET_EDGE_RING;
+        let c_in0 = edge_ring_col(d0);
+        let c_in1 = edge_ring_col(d1);
+        let c_out0 = Color::new(c_in0.r, c_in0.g, c_in0.b, 0.85);
+        let c_out1 = Color::new(c_in1.r, c_in1.g, c_in1.b, 0.85);
+        push_colored_quad_3d(
+            mesh,
+            board_to_world3(p0, 0.00010),
+            board_to_world3(center + d0 * r_out, 0.00010),
+            board_to_world3(center + d1 * r_out, 0.00010),
+            board_to_world3(p1, 0.00010),
+            c_in0,
+            c_out0,
+            c_out1,
+            c_in1,
+        );
+
+        // Soft sub-millimetre antialias feather along the inner lip.
+        let inner_aa = R_POCKET - 0.00055;
+        let outer_aa = R_POCKET + 0.00035;
+        let aa_c0 = Color::new(c_in0.r, c_in0.g, c_in0.b, 0.28);
+        let aa_c1 = Color::new(c_in1.r, c_in1.g, c_in1.b, 0.28);
+        let aa_z0 = Color::new(c_in0.r, c_in0.g, c_in0.b, 0.0);
+        let aa_z1 = Color::new(c_in1.r, c_in1.g, c_in1.b, 0.0);
+        push_colored_quad_3d(
+            mesh,
+            board_to_world3(center + d0 * inner_aa, 0.00016),
+            board_to_world3(center + d0 * outer_aa, 0.00016),
+            board_to_world3(center + d1 * outer_aa, 0.00016),
+            board_to_world3(center + d1 * inner_aa, 0.00016),
+            aa_z0,
+            aa_c0,
+            aa_c1,
+            aa_z1,
+        );
+    }
+}
+
+/// Perforated flat birch corner patch enclosing the full circular pocket hole strictly inside the rails.
+fn build_perforated_corner_patch(mesh: &mut Mesh, sx: f32, sy: f32, inner_cut: f32, color: Color) {
+    let center = vec2(sx * POCKET_COORD, sy * POCKET_COORD);
+    let x_min = (sx * inner_cut).min(sx * HALF_PLAY);
+    let x_max = (sx * inner_cut).max(sx * HALF_PLAY);
+    let y_min = (sy * inner_cut).min(sy * HALF_PLAY);
+    let y_max = (sy * inner_cut).max(sy * HALF_PLAY);
+
+    let dx0 = center.x - x_min;
+    let dx1 = x_max - center.x;
+    let dy0 = center.y - y_min;
+    let dy1 = y_max - center.y;
+
+    let mut angles: Vec<f32> = Vec::with_capacity(68);
+    for i in 0..64 {
+        angles.push((i as f32 / 64.0) * TAU);
+    }
+    for corner in [
+        vec2(x_min, y_min),
+        vec2(x_max, y_min),
+        vec2(x_max, y_max),
+        vec2(x_min, y_max),
+    ] {
+        let mut a = (corner.y - center.y).atan2(corner.x - center.x);
+        if a < 0.0 {
+            a += TAU;
+        }
+        angles.push(a);
+    }
+    angles.sort_by(|a, b| a.total_cmp(b));
+    angles.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+
+    let box_pt = |ang: f32| -> Vec2 {
+        let c = ang.cos();
+        let s = ang.sin();
+        let tx = if c > 1e-6 {
+            dx1 / c
+        } else if c < -1e-6 {
+            dx0 / -c
+        } else {
+            f32::INFINITY
+        };
+        let ty = if s > 1e-6 {
+            dy1 / s
+        } else if s < -1e-6 {
+            dy0 / -s
+        } else {
+            f32::INFINITY
+        };
+        center + vec2(c, s) * tx.min(ty)
+    };
+
+    let n = angles.len();
+    for i in 0..n {
+        let a0 = angles[i];
+        let a1 = angles[(i + 1) % n];
+        let in0 = center + vec2(a0.cos(), a0.sin()) * R_POCKET;
+        let in1 = center + vec2(a1.cos(), a1.sin()) * R_POCKET;
+        let out0 = box_pt(a0);
+        let out1 = box_pt(a1);
         push_quad_3d(
             mesh,
             board_to_world3(in0, 0.0),
-            board_to_world3(in1, 0.0),
-            board_to_world3(in1, RAIL_HEIGHT),
-            board_to_world3(in0, RAIL_HEIGHT),
-            in_col,
-        );
-
-        // Outer corner wall (`0 .. RAIL_HEIGHT`):
-        let n_out = vec3(tm.cos(), 0.10, -tm.sin()).normalize();
-        let out_col = shade_normal(base, n_out, 0.48, 0.45, 0.05);
-        push_quad_3d(
-            mesh,
-            board_to_world3(out1, 0.0),
             board_to_world3(out0, 0.0),
-            board_to_world3(out0, RAIL_HEIGHT),
-            board_to_world3(out1, RAIL_HEIGHT),
-            out_col,
+            board_to_world3(out1, 0.0),
+            board_to_world3(in1, 0.0),
+            color,
         );
     }
 }
 
-fn project_to_rounded_outer(origin: Vec2, angle: f32, outer_h: f32, corner_r: f32) -> Vec2 {
-    let dir = vec2(angle.cos(), angle.sin());
-    // Ray from `origin` along `dir` to rounded box `[-outer_h, outer_h]^2` with corner radius `corner_r`.
-    let inner_box = outer_h - corner_r;
-    let mut lo = R_POCKET;
-    let mut hi = 0.12_f32;
-    for _ in 0..10 {
-        let mid = (lo + hi) * 0.5;
-        let p = origin + dir * mid;
-        let q = vec2(
-            (p.x.abs() - inner_box).max(0.0),
-            (p.y.abs() - inner_box).max(0.0),
+/// Four continuous 90° mitered birch outer frame rails meeting at exact 45° corner seams.
+fn build_mitered_rails(mesh: &mut Mesh, inner_h: f32, outer_h: f32, height: f32, base: Color) {
+    let bevel = 0.0022_f32;
+    let bevel_y = height - 0.0018_f32;
+    let mid_h = outer_h - bevel;
+
+    // Slight tone distinction between N/S and W/E rails shows the authentic 45° carpentry miter.
+    let north_top = shade_normal(base, vec3(-0.18, 0.96, -0.18).normalize(), 0.78, 0.30, 0.10);
+    let south_top = shade_normal(base, vec3(0.10, 0.94, 0.25).normalize(), 0.68, 0.28, 0.08);
+    let west_top = shade_normal(base, vec3(-0.28, 0.94, -0.08).normalize(), 0.74, 0.30, 0.09);
+    let east_top = shade_normal(base, vec3(0.28, 0.94, 0.08).normalize(), 0.66, 0.28, 0.08);
+
+    let rails = [
+        // (in0, in1, mid0, mid1, out0, out1, top_col, inner_n, outer_n)
+        // North (+Y)
+        (
+            vec2(-inner_h, inner_h),
+            vec2(inner_h, inner_h),
+            vec2(-mid_h, mid_h),
+            vec2(mid_h, mid_h),
+            vec2(-outer_h, outer_h),
+            vec2(outer_h, outer_h),
+            north_top,
+            vec3(0.0, 0.12, 1.0),
+            vec3(0.0, 0.12, -1.0),
+        ),
+        // South (-Y)
+        (
+            vec2(inner_h, -inner_h),
+            vec2(-inner_h, -inner_h),
+            vec2(mid_h, -mid_h),
+            vec2(-mid_h, -mid_h),
+            vec2(outer_h, -outer_h),
+            vec2(-outer_h, -outer_h),
+            south_top,
+            vec3(0.0, 0.12, -1.0),
+            vec3(0.0, 0.12, 1.0),
+        ),
+        // West (-X)
+        (
+            vec2(-inner_h, -inner_h),
+            vec2(-inner_h, inner_h),
+            vec2(-mid_h, -mid_h),
+            vec2(-mid_h, mid_h),
+            vec2(-outer_h, -outer_h),
+            vec2(-outer_h, outer_h),
+            west_top,
+            vec3(1.0, 0.12, 0.0),
+            vec3(-1.0, 0.12, 0.0),
+        ),
+        // East (+X)
+        (
+            vec2(inner_h, inner_h),
+            vec2(inner_h, -inner_h),
+            vec2(mid_h, mid_h),
+            vec2(mid_h, -mid_h),
+            vec2(outer_h, outer_h),
+            vec2(outer_h, -outer_h),
+            east_top,
+            vec3(-1.0, 0.12, 0.0),
+            vec3(1.0, 0.12, 0.0),
+        ),
+    ];
+
+    for (in0, in1, mid0, mid1, out0, out1, top_col, inner_n, outer_n) in rails {
+        // Flat top face
+        push_quad_3d(
+            mesh,
+            board_to_world3(in0, height),
+            board_to_world3(in1, height),
+            board_to_world3(mid1, height),
+            board_to_world3(mid0, height),
+            top_col,
         );
-        let sdf = q.length() + (p.x.abs() - inner_box).max(p.y.abs() - inner_box).min(0.0) - corner_r;
-        if sdf < 0.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+        // Subtle outer chamfer bevel
+        let bevel_n = (vec3(outer_n.x, 0.72, outer_n.z)).normalize();
+        let bevel_col = shade_normal(base, bevel_n, 0.62, 0.36, 0.10);
+        push_quad_3d(
+            mesh,
+            board_to_world3(mid0, height),
+            board_to_world3(mid1, height),
+            board_to_world3(out1, bevel_y),
+            board_to_world3(out0, bevel_y),
+            bevel_col,
+        );
+        // Inner vertical wall facing playfield
+        let in_col = shade_normal(base, inner_n.normalize(), 0.50, 0.44, 0.04);
+        push_quad_3d(
+            mesh,
+            board_to_world3(in1, 0.0),
+            board_to_world3(in0, 0.0),
+            board_to_world3(in0, height),
+            board_to_world3(in1, height),
+            in_col,
+        );
+        // Outer vertical wall
+        let out_col = shade_normal(base, outer_n.normalize(), 0.44, 0.46, 0.04);
+        push_quad_3d(
+            mesh,
+            board_to_world3(out0, 0.0),
+            board_to_world3(out1, 0.0),
+            board_to_world3(out1, bevel_y),
+            board_to_world3(out0, bevel_y),
+            out_col,
+        );
     }
-    origin + dir * ((lo + hi) * 0.5)
+
+    // Crisp faint carpentry miter seam lines across all 4 corners.
+    let seam_col = rgba(108, 70, 30, 120);
+    for &(sx, sy) in &[(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        push_ribbon_2d(
+            mesh,
+            vec2(sx * inner_h, sy * inner_h),
+            vec2(sx * mid_h, sy * mid_h),
+            0.0009,
+            height + 0.00018,
+            seam_col,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1558,12 +1779,6 @@ fn push_tapered_tube(
     }
 }
 
-fn push_shaded_box(mesh: &mut Mesh, min: Vec2, max: Vec2, y0: f32, y1: f32, base: Color) {
-    let top = shade_normal(base, vec3(0.0, 1.0, 0.0), 0.76, 0.30, 0.10);
-    push_flat_quad_y(mesh, min, max, y1, top);
-    push_box_walls(mesh, min, max, y0, y1, base);
-}
-
 fn push_box_walls(mesh: &mut Mesh, min: Vec2, max: Vec2, y0: f32, y1: f32, base: Color) {
     // South face (`y = min.y`, normal `+Z` in 3D)
     let c_s = shade_normal(base, vec3(0.0, 0.1, 1.0), 0.50, 0.45, 0.05);
@@ -1605,37 +1820,6 @@ fn push_box_walls(mesh: &mut Mesh, min: Vec2, max: Vec2, y0: f32, y1: f32, base:
         board_to_world3(vec2(min.x, max.y), y1),
         c_w,
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_cylinder_wall(
-    mesh: &mut Mesh,
-    center: Vec2,
-    r: f32,
-    y0: f32,
-    y1: f32,
-    segs: usize,
-    base: Color,
-    inward: bool,
-) {
-    for i in 0..segs {
-        let a0 = (i as f32 / segs as f32) * TAU;
-        let a1 = ((i + 1) as f32 / segs as f32) * TAU;
-        let am = (a0 + a1) * 0.5;
-        let p0 = center + vec2(a0.cos(), a0.sin()) * r;
-        let p1 = center + vec2(a1.cos(), a1.sin()) * r;
-        let sign = if inward { -1.0 } else { 1.0 };
-        let n = vec3(sign * am.cos(), 0.1, -sign * am.sin()).normalize();
-        let col = shade_normal(base, n, 0.45, 0.45, 0.0);
-        push_quad_3d(
-            mesh,
-            board_to_world3(p0, y0),
-            board_to_world3(p1, y0),
-            board_to_world3(p1, y1),
-            board_to_world3(p0, y1),
-            col,
-        );
-    }
 }
 
 fn push_flat_quad_y(mesh: &mut Mesh, min: Vec2, max: Vec2, y: f32, color: Color) {
@@ -1718,16 +1902,6 @@ fn push_arc_2d(
     }
 }
 
-fn push_tri_2d_y(mesh: &mut Mesh, a: Vec2, b: Vec2, c: Vec2, y: f32, color: Color) {
-    push_tri_3d(
-        mesh,
-        board_to_world3(a, y),
-        board_to_world3(b, y),
-        board_to_world3(c, y),
-        color,
-    );
-}
-
 fn push_tri_3d(mesh: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, color: Color) {
     let base = mesh.vertices.len() as u16;
     let rgba_b: [u8; 4] = color.into();
@@ -1763,6 +1937,60 @@ mod tests {
     use crate::rules::MatchConfig;
 
     #[test]
+    fn aim_guide_extent_follows_player_level_for_humans_only() {
+        let expected = [
+            (PlayerLevel::Rookie, 1.0_f32, true),
+            (PlayerLevel::Casual, 0.60, false),
+            (PlayerLevel::Club, 0.35, false),
+            (PlayerLevel::Pro, 0.15, false),
+            (PlayerLevel::Expert, 0.0, false),
+        ];
+        for (level, frac, ring) in expected {
+            let mut state = MatchState::new(MatchConfig {
+                player_level: level,
+                ..Default::default()
+            });
+            state.skip_teikkaus();
+            assert!(state.is_active_human());
+            let (end, max_trace, show_ring) = aim_guide_extent(&state, 0.0);
+            assert!(max_trace > 0.1);
+            assert!((end - max_trace * frac).abs() < 1e-5, "{level:?}");
+
+            state.world.discs[0].pos = state.world.molo.pos + state.aim_direction_for(0.0) * 0.075;
+            state.world.discs[0].state = BodyState::OnBoard;
+            let (short_end, short_trace, _) = aim_guide_extent(&state, 0.0);
+            assert!(
+                short_trace < 0.1,
+                "{level:?} blocker not hit: {short_trace}"
+            );
+            if level == PlayerLevel::Expert {
+                assert_eq!(short_end, 0.0);
+            } else {
+                let start = GUIDE_DASH_START.min(short_end - GUIDE_MIN_STUB).max(R_MOLO);
+                assert!(
+                    short_end <= short_trace + 1e-6,
+                    "{level:?} stub past contact"
+                );
+                assert!(
+                    short_end - start >= GUIDE_MIN_STUB - 1e-6,
+                    "{level:?} stub too short"
+                );
+            }
+            if level == PlayerLevel::Rookie {
+                assert!((short_end - short_trace).abs() < 1e-6);
+            }
+            assert_eq!(show_ring, ring, "{level:?}");
+
+            state.config.seat_human = [false; 4];
+            let (ai_end, ai_trace, ai_ring) = aim_guide_extent(&state, 0.0);
+            assert!(
+                (ai_end - ai_trace).abs() < 1e-6 && ai_ring,
+                "AI preview trimmed at {level:?}"
+            );
+        }
+    }
+
+    #[test]
     fn stick_tip_and_aim_fit_viewport_360x780_at_full_pull() {
         let mut state = MatchState::new(MatchConfig::default());
         state.skip_teikkaus();
@@ -1772,9 +2000,13 @@ mod tests {
 
         for norm_x in [-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
             state.place_molo_norm(norm_x);
-            let molo_s = cam.board_to_screen_for_viewport(state.world.molo.pos, MOLO_HEIGHT * 0.5, sw, sh);
+            let molo_s =
+                cam.board_to_screen_for_viewport(state.world.molo.pos, MOLO_HEIGHT * 0.5, sw, sh);
             assert!(
-                molo_s.x >= 8.0 && molo_s.x <= sw - 8.0 && molo_s.y >= 54.0 && molo_s.y <= sh - 54.0,
+                molo_s.x >= 8.0
+                    && molo_s.x <= sw - 8.0
+                    && molo_s.y >= 54.0
+                    && molo_s.y <= sh - 54.0,
                 "molo clipped at norm_x={norm_x}: {molo_s:?}"
             );
 
@@ -1783,13 +2015,16 @@ mod tests {
                 let tip_s = cam.world3_to_screen_for_viewport(tip3, sw, sh);
                 let butt_s = cam.world3_to_screen_for_viewport(butt3, sw, sh);
                 let dir = state.aim_direction_for(ang);
-                let end2 = state.world.molo.pos + dir * trace_aim_distance(&state, state.world.molo.pos, dir);
+                let end2 = state.world.molo.pos
+                    + dir * trace_aim_distance(&state, state.world.molo.pos, dir);
                 let end_s = cam.board_to_screen_for_viewport(end2, 0.001, sw, sh);
 
                 // Grip end must stay above the bottom strip; at extreme corner angles from the
                 // baseline ends it may overhang the side edge slightly.
-                assert!(butt_s.y <= sh - 50.0 && butt_s.x >= -70.0 && butt_s.x <= sw + 70.0,
-                    "butt off-screen at norm_x={norm_x}, ang={ang}: {butt_s:?}");
+                assert!(
+                    butt_s.y <= sh - 50.0 && butt_s.x >= -70.0 && butt_s.x <= sw + 70.0,
+                    "butt off-screen at norm_x={norm_x}, ang={ang}: {butt_s:?}"
+                );
                 for (label, pt) in [("tip", tip_s), ("aim_end", end_s)] {
                     assert!(
                         pt.x >= 2.0 && pt.x <= sw - 2.0 && pt.y >= 50.0 && pt.y <= sh - 50.0,
@@ -1846,8 +2081,10 @@ mod tests {
                 top_n > bot_n + 10.0,
                 "North tilt should make top wider than bottom on {sw}x{sh}: top={top_n:.1}, bot={bot_n:.1}"
             );
-            let north_pt = cam.board_to_screen_for_viewport(vec2(0.0, BASELINE_OFFSET), 0.0, sw, sh);
-            let south_pt = cam.board_to_screen_for_viewport(vec2(0.0, -BASELINE_OFFSET), 0.0, sw, sh);
+            let north_pt =
+                cam.board_to_screen_for_viewport(vec2(0.0, BASELINE_OFFSET), 0.0, sw, sh);
+            let south_pt =
+                cam.board_to_screen_for_viewport(vec2(0.0, -BASELINE_OFFSET), 0.0, sw, sh);
             assert!(
                 north_pt.y < south_pt.y,
                 "North must remain at top of screen in Tabletop mode on {sw}x{sh}: north_y={}, south_y={}",
@@ -1924,7 +2161,14 @@ mod tests {
             let target_seat = cfg.camera_target_seat(active_seat);
             let target_tilt = cfg.camera_tilt_sign(active_seat);
             for (sw, sh) in viewports {
-                cam.rebuild_camera_for_viewport_with_tilt(target_seat, target_tilt, true, 0.0, sw, sh);
+                cam.rebuild_camera_for_viewport_with_tilt(
+                    target_seat,
+                    target_tilt,
+                    true,
+                    0.0,
+                    sw,
+                    sh,
+                );
                 let (_tw, _bw, min_y, max_y) = cam.board_screen_bounds_for_viewport(sw, sh);
                 let mid_y = 0.5 * (min_y + max_y);
                 let err = (mid_y - sh * 0.5).abs();
@@ -1967,10 +2211,14 @@ mod tests {
         let molo_w = state.world.molo.pos;
         let molo_s = cam.board_to_screen_for_viewport(molo_w, MOLO_HEIGHT * 0.5, sw, sh);
         // Forward from North's seat points downward on screen (+Y in screen coords)
-        let ahead_w = Seat::North.local_to_world(Seat::North.world_to_local(molo_w) + vec2(0.0, 0.1));
+        let ahead_w =
+            Seat::North.local_to_world(Seat::North.world_to_local(molo_w) + vec2(0.0, 0.1));
         let ahead_s = cam.board_to_screen_for_viewport(ahead_w, MOLO_HEIGHT * 0.5, sw, sh);
         let fwd = (ahead_s - molo_s).normalize();
-        assert!(fwd.y > 0.9, "North forward on screen must point downward (+y), got {fwd:?}");
+        assert!(
+            fwd.y > 0.9,
+            "North forward on screen must point downward (+y), got {fwd:?}"
+        );
 
         // Cue stick butt must be ABOVE the molo (smaller screen Y, pointing toward North player)
         let (tip3, butt3) = cue_stick_world_endpoints(&state, 0.0, 0.8, true, 0.0);
@@ -1979,7 +2227,9 @@ mod tests {
         assert!(
             butt_s.y < tip_s.y && tip_s.y < molo_s.y,
             "North stick should extend upward toward top edge: butt_y={}, tip_y={}, molo_y={}",
-            butt_s.y, tip_s.y, molo_s.y
+            butt_s.y,
+            tip_s.y,
+            molo_s.y
         );
 
         // Pulling UPWARD (away from board) aims straight ahead (0 deg) and does NOT cancel
@@ -1987,13 +2237,23 @@ mod tests {
         let pull_world = cam
             .screen_to_board_for_viewport(pull_up_screen, MOLO_HEIGHT * 0.5, sw, sh)
             .unwrap();
-        let pull_local = Seat::North.world_to_local(molo_w) - Seat::North.world_to_local(pull_world);
+        let pull_local =
+            Seat::North.world_to_local(molo_w) - Seat::North.world_to_local(pull_world);
         let (ang, clamped) = clamp_aim_from_pull_local(pull_local, 0.0);
-        assert!(ang.abs() < 1.0 && !clamped, "Pulling straight up should aim 0 deg, got {ang}");
-        assert_eq!(push_cancel_state(vec2(0.0, -90.0), fwd, 120.0), PushCancel::None);
+        assert!(
+            ang.abs() < 1.0 && !clamped,
+            "Pulling straight up should aim 0 deg, got {ang}"
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, -90.0), fwd, 120.0),
+            PushCancel::None
+        );
 
         // Pushing DOWNWARD (into the board, past -100%) triggers PushCancel::Reset
-        assert_eq!(push_cancel_state(vec2(0.0, 140.0), fwd, 120.0), PushCancel::Reset);
+        assert_eq!(
+            push_cancel_state(vec2(0.0, 140.0), fwd, 120.0),
+            PushCancel::Reset
+        );
     }
 
     #[test]
@@ -2001,7 +2261,14 @@ mod tests {
         use crate::rules::GameMode;
 
         let configs = [
-            ("2P", MatchConfig { ortho_view: true, ..MatchConfig::default() }, Seat::South),
+            (
+                "2P",
+                MatchConfig {
+                    ortho_view: true,
+                    ..MatchConfig::default()
+                },
+                Seat::South,
+            ),
             (
                 "2P Tabletop South",
                 MatchConfig {
@@ -2081,7 +2348,14 @@ mod tests {
             let target_tilt = cfg.camera_tilt_sign(active_seat);
             assert_eq!(target_tilt, 0.0, "ortho tilt sign must be 0.0 for {name}");
             for (sw, sh) in viewports {
-                cam.rebuild_camera_for_viewport_with_tilt(target_seat, target_tilt, true, 0.0, sw, sh);
+                cam.rebuild_camera_for_viewport_with_tilt(
+                    target_seat,
+                    target_tilt,
+                    true,
+                    0.0,
+                    sw,
+                    sh,
+                );
                 let (top_w, bot_w, left_h, right_h, min_y, max_y) =
                     cam.board_screen_edges_for_viewport(sw, sh);
                 assert!(
@@ -2153,16 +2427,32 @@ mod tests {
             sh,
         );
         let fwd_s = (ahead_s - ms_s).normalize();
-        assert!(fwd_s.y < -0.99, "South ortho forward should be straight up: {fwd_s:?}");
-        assert!(ms_s.y > sh * 0.5, "South molo must be in bottom half: {ms_s:?}");
+        assert!(
+            fwd_s.y < -0.99,
+            "South ortho forward should be straight up: {fwd_s:?}"
+        );
+        assert!(
+            ms_s.y > sh * 0.5,
+            "South molo must be in bottom half: {ms_s:?}"
+        );
         let pull_s_world = cam
             .screen_to_board_for_viewport(ms_s + vec2(0.0, 90.0), MOLO_HEIGHT * 0.5, sw, sh)
             .unwrap();
-        let pull_s_local = Seat::South.world_to_local(ms) - Seat::South.world_to_local(pull_s_world);
+        let pull_s_local =
+            Seat::South.world_to_local(ms) - Seat::South.world_to_local(pull_s_world);
         let (ang_s, clamped_s) = clamp_aim_from_pull_local(pull_s_local, 0.0);
-        assert!(ang_s.abs() < 0.5 && !clamped_s, "South ortho pull down -> 0 deg, got {ang_s}");
-        assert_eq!(push_cancel_state(vec2(0.0, 90.0), fwd_s, 120.0), PushCancel::None);
-        assert_eq!(push_cancel_state(vec2(0.0, -140.0), fwd_s, 120.0), PushCancel::Reset);
+        assert!(
+            ang_s.abs() < 0.5 && !clamped_s,
+            "South ortho pull down -> 0 deg, got {ang_s}"
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, 90.0), fwd_s, 120.0),
+            PushCancel::None
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, -140.0), fwd_s, 120.0),
+            PushCancel::Reset
+        );
 
         // North plays from top edge in Tabletop + ortho, pulls upward, pushes downward to cancel
         state.active_seat = Seat::North;
@@ -2184,19 +2474,67 @@ mod tests {
             sh,
         );
         let fwd_n = (ahead_n - mn_s).normalize();
-        assert!(fwd_n.y > 0.99, "North ortho forward should be straight down: {fwd_n:?}");
-        assert!(mn_s.y < sh * 0.5, "North molo must be in top half: {mn_s:?}");
+        assert!(
+            fwd_n.y > 0.99,
+            "North ortho forward should be straight down: {fwd_n:?}"
+        );
+        assert!(
+            mn_s.y < sh * 0.5,
+            "North molo must be in top half: {mn_s:?}"
+        );
         let (tip_n, butt_n) = cue_stick_world_endpoints(&state, 0.0, 0.8, true, 0.0);
         let tip_ns = cam.world3_to_screen_for_viewport(tip_n, sw, sh);
         let butt_ns = cam.world3_to_screen_for_viewport(butt_n, sw, sh);
-        assert!(butt_ns.y < tip_ns.y && tip_ns.y < mn_s.y, "North ortho stick points up");
+        assert!(
+            butt_ns.y < tip_ns.y && tip_ns.y < mn_s.y,
+            "North ortho stick points up"
+        );
         let pull_n_world = cam
             .screen_to_board_for_viewport(mn_s + vec2(0.0, -90.0), MOLO_HEIGHT * 0.5, sw, sh)
             .unwrap();
-        let pull_n_local = Seat::North.world_to_local(mn) - Seat::North.world_to_local(pull_n_world);
+        let pull_n_local =
+            Seat::North.world_to_local(mn) - Seat::North.world_to_local(pull_n_world);
         let (ang_n, clamped_n) = clamp_aim_from_pull_local(pull_n_local, 0.0);
-        assert!(ang_n.abs() < 0.5 && !clamped_n, "North ortho pull up -> 0 deg, got {ang_n}");
-        assert_eq!(push_cancel_state(vec2(0.0, -90.0), fwd_n, 120.0), PushCancel::None);
-        assert_eq!(push_cancel_state(vec2(0.0, 140.0), fwd_n, 120.0), PushCancel::Reset);
+        assert!(
+            ang_n.abs() < 0.5 && !clamped_n,
+            "North ortho pull up -> 0 deg, got {ang_n}"
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, -90.0), fwd_n, 120.0),
+            PushCancel::None
+        );
+        assert_eq!(
+            push_cancel_state(vec2(0.0, 140.0), fwd_n, 120.0),
+            PushCancel::Reset
+        );
+    }
+
+    #[test]
+    fn tilted_cameras_leave_all_pocket_rims_unobstructed_by_rails() {
+        let viewports = [
+            (360.0_f32, 780.0_f32),
+            (390.0, 844.0),
+            (412.0, 915.0),
+            (844.0, 390.0),
+            (820.0, 1180.0),
+            (1024.0, 768.0),
+            (1100.0, 780.0),
+            (1440.0, 900.0),
+            (1920.0, 1080.0),
+        ];
+        let mut cam = BoardCamera::default();
+        for (sw, sh) in viewports {
+            for seat in Seat::ALL {
+                for tilt in [1.0_f32, -1.0] {
+                    cam.rebuild_camera_for_viewport_with_tilt(seat, tilt, true, 0.0, sw, sh);
+                    let clear = cam.pocket_rail_clearance();
+                    assert!(
+                        clear >= 0.003,
+                        "rail hides pocket rim on {sw}x{sh} {seat:?} tilt {tilt}: birch strip {:.2} mm",
+                        clear * 1000.0
+                    );
+                }
+            }
+        }
     }
 }

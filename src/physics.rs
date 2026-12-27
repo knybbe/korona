@@ -15,14 +15,14 @@ pub const PLAY_AREA: f32 = 0.880;
 pub const HALF_PLAY: f32 = PLAY_AREA * 0.5;
 /// Perimeter wooden rail thickness in metres (`(0.9144 - 0.880) / 2`).
 pub const RAIL_THICKNESS: f32 = 0.0172;
-/// Perimeter wooden rail height above the birch play surface (`20 mm`).
-pub const RAIL_HEIGHT: f32 = 0.020;
 
 /// Corner pocket opening radius (`Ø85 mm`).
 pub const R_POCKET: f32 = 0.0425;
-/// Inset of each corner pocket centre from the inner rail corner (`22 mm`).
-pub const POCKET_INSET: f32 = 0.022;
-/// Absolute X/Y coordinate of each corner pocket centre (`0.418 m`).
+/// Wood margin between each circular corner pocket hole and the inner wooden rails (`9.5 mm`).
+pub const POCKET_MARGIN: f32 = 0.0095;
+/// Inset of each corner pocket centre from the inner rail corner (`52.0 mm`).
+pub const POCKET_INSET: f32 = R_POCKET + POCKET_MARGIN;
+/// Absolute X/Y coordinate of each corner pocket centre (`0.388 m`).
 pub const POCKET_COORD: f32 = HALF_PLAY - POCKET_INSET;
 
 /// Game piece (`nappula`) outer radius (`Ø30 mm`).
@@ -71,9 +71,9 @@ pub const POCKETS: [Vec2; 4] = [
     Vec2::new(-POCKET_COORD, POCKET_COORD),
 ];
 
-/// Coordinate along a rail where the corner pocket cutout begins (`~0.38164 m`).
+/// Inner coordinate along a rail where the corner pocket circle begins (`0.3455 m`).
 pub fn pocket_cutout_start() -> f32 {
-    POCKET_COORD - (R_POCKET * R_POCKET - POCKET_INSET * POCKET_INSET).sqrt()
+    POCKET_COORD - R_POCKET
 }
 
 /// Selectable physics feel preset.
@@ -140,7 +140,7 @@ impl PhysicsParams {
         m_molo: 2.4,
         m_disc: 1.0,
         v_max: 2.85,
-        pocket_margin_factor: 0.35,
+        pocket_margin_factor: 0.30,
         hop_normal_speed: 2.65,
     };
 
@@ -386,12 +386,10 @@ impl PhysicsWorld {
         self.check_pockets(&params, &mut audio);
 
         // 3. Two collision + rail passes per substep so rail-hugged clusters rebound accurately.
-        let cutout = pocket_cutout_start();
         for pass in 0..2 {
             self.resolve_body_collisions(&params, &mut audio);
             self.resolve_rail_collisions(
                 &params,
-                cutout,
                 pass == 0,
                 (molo_flush_x, molo_flush_y),
                 &disc_flush,
@@ -507,7 +505,6 @@ impl PhysicsWorld {
     fn resolve_rail_collisions(
         &mut self,
         params: &PhysicsParams,
-        cutout: f32,
         allow_hop: bool,
         molo_flush: (bool, bool),
         disc_flush: &[(bool, bool)],
@@ -519,7 +516,6 @@ impl PhysicsWorld {
                 &mut self.molo.vel,
                 R_MOLO,
                 params,
-                cutout,
                 allow_hop,
                 molo_flush,
             );
@@ -534,17 +530,6 @@ impl PhysicsWorld {
                 self.molo.vel = Vec2::ZERO;
                 self.molo.visible = false;
                 self.report.molo_left_board = true;
-            } else if let Some(pocket_idx) = outcome.forced_pocket {
-                self.molo.state = BodyState::Pocketed { pocket_idx };
-                self.molo.vel = Vec2::ZERO;
-                self.molo.visible = false;
-                self.report.molo_pocketed = true;
-                self.report.recent_drops.push(PocketDropEvent {
-                    pocket_idx,
-                    color_id: 255,
-                    is_molo: true,
-                });
-                audio.pocket_drops += 1;
             }
         }
 
@@ -553,30 +538,12 @@ impl PhysicsWorld {
                 continue;
             }
             let flush = disc_flush.get(idx).copied().unwrap_or((false, false));
-            let outcome = collide_rails(
-                &mut d.pos,
-                &mut d.vel,
-                R_DISC,
-                params,
-                cutout,
-                allow_hop,
-                flush,
-            );
+            let outcome = collide_rails(&mut d.pos, &mut d.vel, R_DISC, params, allow_hop, flush);
             audio.max_rail_speed = audio.max_rail_speed.max(outcome.max_normal_speed);
             if outcome.hopped {
                 d.state = BodyState::LeftBoard;
                 d.vel = Vec2::ZERO;
                 self.report.left_board_discs.push((d.id, d.side));
-            } else if let Some(pocket_idx) = outcome.forced_pocket {
-                d.state = BodyState::Pocketed { pocket_idx };
-                d.vel = Vec2::ZERO;
-                self.report.pocketed_discs.push((d.id, d.side, pocket_idx));
-                self.report.recent_drops.push(PocketDropEvent {
-                    pocket_idx,
-                    color_id: d.color_id,
-                    is_molo: false,
-                });
-                audio.pocket_drops += 1;
             }
         }
     }
@@ -643,7 +610,6 @@ fn collide_pair(
 #[derive(Default)]
 struct RailOutcome {
     hopped: bool,
-    forced_pocket: Option<usize>,
     rails_hit: [bool; 4],
     max_normal_speed: f32,
 }
@@ -653,7 +619,6 @@ fn collide_rails(
     vel: &mut Vec2,
     r: f32,
     params: &PhysicsParams,
-    cutout: f32,
     allow_hop: bool,
     was_flush: (bool, bool),
 ) -> RailOutcome {
@@ -670,105 +635,57 @@ fn collide_rails(
         params.hop_normal_speed
     };
 
-    // East / West flat rails (outside corner pocket cutouts).
-    if pos.y.abs() <= cutout {
-        if pos.x > limit {
-            let vn = vel.x.max(0.0);
-            out.rails_hit[RailId::East as usize] = true;
-            out.max_normal_speed = out.max_normal_speed.max(vn);
-            if allow_hop && vn > hop_x {
-                out.hopped = true;
-                return out;
-            }
-            pos.x = limit;
-            if vel.x > 0.0 {
-                vel.x = -vel.x * params.e_rail;
-            }
-        } else if pos.x < -limit {
-            let vn = (-vel.x).max(0.0);
-            out.rails_hit[RailId::West as usize] = true;
-            out.max_normal_speed = out.max_normal_speed.max(vn);
-            if allow_hop && vn > hop_x {
-                out.hopped = true;
-                return out;
-            }
-            pos.x = -limit;
-            if vel.x < 0.0 {
-                vel.x = -vel.x * params.e_rail;
-            }
+    // Continuous East / West rails spanning the full square perimeter.
+    if pos.x > limit {
+        let vn = vel.x.max(0.0);
+        out.rails_hit[RailId::East as usize] = true;
+        out.max_normal_speed = out.max_normal_speed.max(vn);
+        if allow_hop && vn > hop_x {
+            out.hopped = true;
+            return out;
+        }
+        pos.x = limit;
+        if vel.x > 0.0 {
+            vel.x = -vel.x * params.e_rail;
+        }
+    } else if pos.x < -limit {
+        let vn = (-vel.x).max(0.0);
+        out.rails_hit[RailId::West as usize] = true;
+        out.max_normal_speed = out.max_normal_speed.max(vn);
+        if allow_hop && vn > hop_x {
+            out.hopped = true;
+            return out;
+        }
+        pos.x = -limit;
+        if vel.x < 0.0 {
+            vel.x = -vel.x * params.e_rail;
         }
     }
 
-    // North / South flat rails (outside corner pocket cutouts).
-    if pos.x.abs() <= cutout {
-        if pos.y > limit {
-            let vn = vel.y.max(0.0);
-            out.rails_hit[RailId::North as usize] = true;
-            out.max_normal_speed = out.max_normal_speed.max(vn);
-            if allow_hop && vn > hop_y {
-                out.hopped = true;
-                return out;
-            }
-            pos.y = limit;
-            if vel.y > 0.0 {
-                vel.y = -vel.y * params.e_rail;
-            }
-        } else if pos.y < -limit {
-            let vn = (-vel.y).max(0.0);
-            out.rails_hit[RailId::South as usize] = true;
-            out.max_normal_speed = out.max_normal_speed.max(vn);
-            if allow_hop && vn > hop_y {
-                out.hopped = true;
-                return out;
-            }
-            pos.y = -limit;
-            if vel.y < 0.0 {
-                vel.y = -vel.y * params.e_rail;
-            }
+    // Continuous North / South rails spanning the full square perimeter.
+    if pos.y > limit {
+        let vn = vel.y.max(0.0);
+        out.rails_hit[RailId::North as usize] = true;
+        out.max_normal_speed = out.max_normal_speed.max(vn);
+        if allow_hop && vn > hop_y {
+            out.hopped = true;
+            return out;
         }
-    }
-
-    // Corner pocket jaw tips & back-wall safety net when entering a corner cutout.
-    if pos.x.abs() > cutout || pos.y.abs() > cutout {
-        let sx = if pos.x >= 0.0 { 1.0 } else { -1.0 };
-        let sy = if pos.y >= 0.0 { 1.0 } else { -1.0 };
-        let jaws = [
-            vec2(sx * cutout, sy * HALF_PLAY),
-            vec2(sx * HALF_PLAY, sy * cutout),
-        ];
-        for jaw in jaws {
-            let delta = *pos - jaw;
-            let dist_sq = delta.length_squared();
-            if dist_sq < r * r {
-                let dist = dist_sq.sqrt();
-                let n = if dist > 1e-6 {
-                    delta / dist
-                } else {
-                    vec2(-sx, -sy).normalize()
-                };
-                *pos = jaw + n * r;
-                let vn = vel.dot(n);
-                if vn < 0.0 {
-                    out.max_normal_speed = out.max_normal_speed.max(-vn);
-                    *vel -= n * ((1.0 + params.e_rail) * vn);
-                }
-            }
+        pos.y = limit;
+        if vel.y > 0.0 {
+            vel.y = -vel.y * params.e_rail;
         }
-
-        // If a body went deep past the rail corner inside the pocket well, capture it.
-        if pos.x.abs() > HALF_PLAY - r * 0.25 && pos.y.abs() > HALF_PLAY - r * 0.25 {
-            let pocket_idx = match (sx > 0.0, sy > 0.0) {
-                (false, false) => 0,
-                (true, false) => 1,
-                (true, true) => 2,
-                (false, true) => 3,
-            };
-            if pos.distance(POCKETS[pocket_idx]) <= R_POCKET {
-                out.forced_pocket = Some(pocket_idx);
-            } else {
-                pos.x = pos.x.clamp(-limit, limit);
-                pos.y = pos.y.clamp(-limit, limit);
-            }
+    } else if pos.y < -limit {
+        let vn = (-vel.y).max(0.0);
+        out.rails_hit[RailId::South as usize] = true;
+        out.max_normal_speed = out.max_normal_speed.max(vn);
+        if allow_hop && vn > hop_y {
+            out.hopped = true;
+            return out;
+        }
+        pos.y = -limit;
+        if vel.y < 0.0 {
+            vel.y = -vel.y * params.e_rail;
         }
     }
 
@@ -790,9 +707,13 @@ mod tests {
         for _ in 0..20000 {
             let p = world.molo.pos;
             world.step_dt(DT);
-            if world.molo.state != BodyState::OnBoard { return (dist / PLAY_AREA, false); }
+            if world.molo.state != BodyState::OnBoard {
+                return (dist / PLAY_AREA, false);
+            }
             dist += (world.molo.pos - p).length();
-            if world.molo.vel.length_squared() == 0.0 { break; }
+            if world.molo.vel.length_squared() == 0.0 {
+                break;
+            }
         }
         (dist / PLAY_AREA, true)
     }
@@ -803,8 +724,14 @@ mod tests {
             let v = preset.params().v_max;
             let (boards, on_board) = full_power_path(preset, v);
             println!("FULL {:?} v_max={v} boards={boards:.3}", preset);
-            assert!(on_board, "{preset:?}: straight full-power molo must stay on the board");
-            assert!((2.0..=2.5).contains(&boards), "{preset:?}: {boards:.3} board lengths");
+            assert!(
+                on_board,
+                "{preset:?}: straight full-power molo must stay on the board"
+            );
+            assert!(
+                (2.0..=2.5).contains(&boards),
+                "{preset:?}: {boards:.3} board lengths"
+            );
         }
     }
 
@@ -882,7 +809,7 @@ mod tests {
     fn disc_rail_rebound_stays_inside_bounds() {
         let mut world = PhysicsWorld::new(PhysicsPreset::Realistic);
         world.molo.pos = vec2(0.0, 0.25);
-        world.begin_shot(vec2(0.53, 1.85));
+        world.begin_shot(vec2(0.28, 1.85));
 
         for _ in 0..400 {
             world.step_dt(DT);
@@ -970,6 +897,83 @@ mod tests {
     }
 
     #[test]
+    fn pocket_circles_lie_inside_playfield() {
+        for (idx, p) in POCKETS.iter().enumerate() {
+            assert!(
+                p.x.abs() + R_POCKET <= HALF_PLAY + 1e-6,
+                "pocket {idx} overflows X rail: {} + {} > {}",
+                p.x.abs(),
+                R_POCKET,
+                HALF_PLAY
+            );
+            assert!(
+                p.y.abs() + R_POCKET <= HALF_PLAY + 1e-6,
+                "pocket {idx} overflows Y rail: {} + {} > {}",
+                p.y.abs(),
+                R_POCKET,
+                HALF_PLAY
+            );
+        }
+        assert!(pocket_cutout_start() < POCKET_COORD);
+    }
+
+    #[test]
+    fn pieces_drop_into_all_four_pockets() {
+        for (idx, target) in POCKETS.iter().enumerate() {
+            // 1. Diagonal approach from board interior
+            let mut world = PhysicsWorld::new(PhysicsPreset::Realistic);
+            world.molo.visible = false;
+            world.molo.state = BodyState::LeftBoard;
+            let start = target.normalize() * 0.25;
+            world.discs.push(Disc {
+                id: idx,
+                side: 0,
+                color_id: 0,
+                pos: start,
+                vel: (*target - start).normalize() * 1.6,
+                state: BodyState::OnBoard,
+            });
+            for _ in 0..240 {
+                world.step_dt(DT);
+                if world.discs[0].state != BodyState::OnBoard {
+                    break;
+                }
+            }
+            assert_eq!(
+                world.discs[0].state,
+                BodyState::Pocketed { pocket_idx: idx },
+                "diagonal shot missed pocket {idx}"
+            );
+
+            // 2. Rail-hugging approach along inner X rail
+            let mut rail_world = PhysicsWorld::new(PhysicsPreset::Realistic);
+            rail_world.molo.visible = false;
+            rail_world.molo.state = BodyState::LeftBoard;
+            let sx = target.x.signum();
+            let sy = target.y.signum();
+            rail_world.discs.push(Disc {
+                id: idx,
+                side: 0,
+                color_id: 0,
+                pos: vec2(sx * (HALF_PLAY - R_DISC), sy * 0.20),
+                vel: vec2(0.0, sy * 1.2),
+                state: BodyState::OnBoard,
+            });
+            for _ in 0..240 {
+                rail_world.step_dt(DT);
+                if rail_world.discs[0].state != BodyState::OnBoard {
+                    break;
+                }
+            }
+            assert_eq!(
+                rail_world.discs[0].state,
+                BodyState::Pocketed { pocket_idx: idx },
+                "rail-hugging shot missed pocket {idx}"
+            );
+        }
+    }
+
+    #[test]
     fn rail_break_scatters_cluster_without_tunneling() {
         let mut world = PhysicsWorld::new(PhysicsPreset::Realistic);
         let step = 2.0 * R_DISC + 0.0005;
@@ -996,6 +1000,9 @@ mod tests {
             .iter()
             .filter(|d| world.report.disc_was_moved_or_hit(d.id, &world.discs))
             .count();
-        assert!(moved_count >= 3, "expected cluster break to move multiple discs");
+        assert!(
+            moved_count >= 3,
+            "expected cluster break to move multiple discs"
+        );
     }
 }

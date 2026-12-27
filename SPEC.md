@@ -26,7 +26,7 @@ All physics run in a 2D top-down plane in **metres** (origin `(0, 0)` at board c
 
 - **Outer board**: `0.9144 m × 0.9144 m` (3 ft × 3 ft).
 - **Play area (inner rail-to-rail)**: `0.880 m × 0.880 m` (half-extent `H = 0.440 m`).
-- **Rails**: `0.0172 m` thick, `0.020 m` (20 mm) high above the play surface.
+- **Rails**: `0.0172 m` thick, `0.020 m` (20 mm) high above the play surface (rendered at 12 mm so tilted cameras never hide the near pocket rims).
 - **Corner pockets**: 4 corner openings, diameter `0.085 m` (radius `R_POCKET = 0.0425 m`), centred at `(±(H - 0.022), ±(H - 0.022))` so corner-angled shots drop cleanly into the recessed pocket boxes.
 - **Pieces (Nappulat)**: diameter `0.030 m` (`R_DISC = 0.015 m`), height `0.012 m` (12 mm), centre hole diameter `0.008 m`.
 - **Molo (Striker)**: diameter `0.045 m` (`R_MOLO = 0.0225 m`), height `0.015 m` (15 mm), centre hole diameter `0.010 m`.
@@ -48,7 +48,7 @@ Fixed timestep simulation (`DT = 1.0 / 240.0` s, sub-stepped up to 8 steps per f
    - Disc–rail restitution: `e_rail = 0.72` (wooden rails absorb noticeable energy)
    - Molo mass: `m_molo = 2.4`, Piece mass: `m_disc = 1.0`
    - Max strike speed: `v_max = 3.8 m/s`
-   - Pocket capture: disc centre within `R_POCKET - 0.35 * r` of pocket centre (clean entry required; fast glancing hits can lip out).
+   - Pocket capture: disc centre within `R_POCKET - 0.30 * r` (Realistic; Forgiving `0.10 * r`) of pocket centre (clean entry required; fast glancing hits can lip out).
    - **Lintu / Kotka (leaving the board)**: if a disc or molo impacts a rail at normal speed > `2.65 m/s` (or gets pinched against a rail at high impulse), it hops the 20 mm rail and leaves the board (triggers lintu/kotka rule).
 2. **Forgiving** (accessible, livelier breaks):
    - Sliding kinetic friction deceleration: `mu_g = 0.95 m/s²`
@@ -110,7 +110,7 @@ Fixed timestep simulation (`DT = 1.0 / 240.0` s, sub-stepped up to 8 steps per f
 ---
 
 ## 5. Camera & 3D Rendering (macroquad 3D)
-- **Tilted 3D Perspective**: `Camera3D` looking down at the board at ~52°–58° elevation (tuned per aspect ratio so the ENTIRE 91.44 cm board + active baseline + cue stick fit comfortably with zero clipping on phone portrait 360×780, 412×915, phone landscape 844×390, tablet 820×1180, and desktop 1440×900).
+- **Tilted 3D Perspective**: `Camera3D` looking down at the board at ~62°–66° elevation (tuned per aspect ratio, steep enough that the near rails leave a birch strip below every pocket rim, so the ENTIRE 91.44 cm board + active baseline + cue stick fit comfortably with zero clipping on phone portrait 360×780, 412×915, phone landscape 844×390, tablet 820×1180, and desktop 1440×900).
 - **Smooth Camera Rotation**: rotates smoothly around the board's vertical axis (Y-up in macroquad 3D) to face the **active shooter's side** (South = 0°, West = 90°, North = 180°, East = 270°). Respects `prefers-reduced-motion` (snaps instantly when reduced motion is on).
 - **3D Table Geometry**:
   - Room/table surround (warm retro walnut/teal-slate in dark mode, warm sunlit linen/parchment in light mode).
@@ -250,3 +250,19 @@ Mirror Saaristo's clean JS↔WASM bridge in `src/platform.rs` and `web/index.htm
 - Bottom strip (`status`) always shows what to do now (`Your turn: place the molo`, `Your turn: pull the stick back`, `AI is aiming…`, `Pieces moving…`).
 - Pacing & highlights: camera framing unchanged while pieces move; 0.8 s wait after stop, then ~2.0 s tappable result banner (`banner`) before switching turns or letting AI act; 1.5 s pulsing pocket rings and returned-piece glows; AI shows stick + aim line for ~0.7 s before firing.
 - Debug `getState` exposes `hint`, `banner`, and `status`.
+
+## v0.1.18 Addendum
+- **5 Player Aim-Guide Levels** (`playerLevel` in `korona-prefs-v1`, default/fallback `1` = Rookie):
+  - `Rookie (1)`: full dotted forward line to first contact (`100%` of `max_trace`) + target ghost ring.
+  - `Casual (2)`: `60%` of `max_trace`, no target ghost ring.
+  - `Club (3)`: `35%` of `max_trace`, no target ghost ring.
+  - `Pro (4)`: `15%` of `max_trace` (2–3 dash stub), no target ghost ring.
+  - `Expert (5)`: no forward aim line and no target ghost ring.
+  - Power arc behind the molo stays visible on all 5 levels; zero `%` text in the UI.
+  - Settings → Game shows the 5-level selector in one row with an inline one-line description; the dialog stays 694 px on desktop.
+- **Authentic Finnish Birch-Box Corner Pockets (`purkki`)**:
+  - Continuous 90° mitered birch outer frame rails all the way to the four corners (corner bolsters removed).
+  - Flush circular corner pocket holes (`R_POCKET = 0.0425 m`, `POCKET_MARGIN = 0.0095 m`, `POCKET_INSET = 0.052 m`, `POCKET_COORD = 0.388 m`) sit strictly inside the square rails, shared by rendering and physics.
+  - Shaded warm solid-birch wooden catch box interiors with thin plywood cut edge and directional top-left inner shadow.
+  - Rail collisions bounce cleanly off all four continuous inner rails across their full span.
+- Version `0.1.18`. Player level trims only human aim guides; AI previews keep the full line.

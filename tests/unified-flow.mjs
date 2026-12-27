@@ -219,7 +219,7 @@ async function checkDialogLayout(page, vp, label, errors) {
         await page.goto(url, { waitUntil: "domcontentloaded" });
         await waitReady(page);
         const badge = (await page.locator(".badge").textContent().catch(() => "")) || "";
-        if (!badge.includes("v0.1.17")) errors.push(`${label}: bad badge ${badge}`);
+        if (!badge.includes("v0.1.18")) errors.push(`${label}: bad badge ${badge}`);
 
         // Initial Start / Settings screen check (Game tab open automatically, No Flip visible in default 2P vs AI!)
         await checkDialogLayout(page, vp, label, errors);
@@ -401,6 +401,8 @@ async function checkDialogLayout(page, vp, label, errors) {
       await page.waitForTimeout(60);
       await dlg.locator('[aria-label="AI difficulty"] button', { hasText: "Expert" }).click();
       await page.waitForTimeout(60);
+      await dlg.locator('[aria-label="Player level"] button', { hasText: "Club" }).click();
+      await page.waitForTimeout(60);
 
       // Audio: mute + volume 35
       await dlg.locator('button[role="tab"]', { hasText: "Audio" }).click();
@@ -424,7 +426,7 @@ async function checkDialogLayout(page, vp, label, errors) {
       await page.waitForTimeout(250);
 
       const savedRaw = await page.evaluate(() => localStorage.getItem("korona-prefs-v1") || "");
-      for (const kv of ["mode=4p_partners", "seats=1101", "ai=Expert", "physics=forgiving", "rotate=0", "tabletop=0", "ortho=1", "muted=1", "volume=35", "theme=dark"]) {
+      for (const kv of ["mode=4p_partners", "seats=1101", "ai=Expert", "playerLevel=3", "physics=forgiving", "rotate=0", "tabletop=0", "ortho=1", "muted=1", "volume=35", "theme=dark"]) {
         if (!savedRaw.includes(kv)) errors.push(`korona-prefs-v1 missing '${kv}': ${JSON.stringify(savedRaw)}`);
       }
 
@@ -444,6 +446,7 @@ async function checkDialogLayout(page, vp, label, errors) {
           cam: activeText('[aria-label="Turn camera"]'),
           phys: activeText('[aria-label="Physics preset"]'),
           ai: activeText('[aria-label="AI difficulty"]'),
+          playerLevel: activeText('[aria-label="Player level"]'),
           theme: activeText('[aria-label="Theme selection"]'),
           view: activeText('[aria-label="Board view"]'),
           seats,
@@ -452,11 +455,11 @@ async function checkDialogLayout(page, vp, label, errors) {
           docTheme: document.documentElement.getAttribute("data-theme"),
         };
       });
-      report.persistence.roundtrip = { st: { mode: stR.mode, seats: stR.seats, ai: stR.aiDifficulty, phys: stR.physics, cam: stR.cameraMode, ortho: stR.orthoView, muted: stR.muted, volume: stR.volume, theme: stR.themeMode }, ui: uiR };
-      if (stR.mode !== "4p_partners" || JSON.stringify(stR.seats) !== "[true,true,false,true]" || stR.aiDifficulty !== "Expert" || stR.physics !== "forgiving" || stR.cameraMode !== "fixed" || !stR.orthoView || !stR.muted || Math.abs(stR.volume - 0.35) > 0.02 || stR.themeMode !== "dark") {
+      report.persistence.roundtrip = { st: { mode: stR.mode, seats: stR.seats, ai: stR.aiDifficulty, playerLevel: stR.playerLevel, phys: stR.physics, cam: stR.cameraMode, ortho: stR.orthoView, muted: stR.muted, volume: stR.volume, theme: stR.themeMode }, ui: uiR };
+      if (stR.mode !== "4p_partners" || JSON.stringify(stR.seats) !== "[true,true,false,true]" || stR.aiDifficulty !== "Expert" || stR.playerLevel !== 3 || stR.physics !== "forgiving" || stR.cameraMode !== "fixed" || !stR.orthoView || !stR.muted || Math.abs(stR.volume - 0.35) > 0.02 || stR.themeMode !== "dark") {
         errors.push(`Reload WASM state mismatch: ${JSON.stringify(report.persistence.roundtrip.st)}`);
       }
-      if (uiR.mode !== "4P Partners" || uiR.cam !== "No Flip" || uiR.phys !== "Forgiving" || uiR.ai !== "Expert" || uiR.theme !== "Dark" || uiR.view !== "Top-Down" || uiR.vol !== "35" || uiR.sfxOn !== false || uiR.docTheme !== "dark") {
+      if (uiR.mode !== "4P Partners" || uiR.cam !== "No Flip" || uiR.phys !== "Forgiving" || uiR.ai !== "Expert" || uiR.playerLevel !== "Club" || uiR.theme !== "Dark" || uiR.view !== "Top-Down" || uiR.vol !== "35" || uiR.sfxOn !== false || uiR.docTheme !== "dark") {
         errors.push(`Reload UI state mismatch: ${JSON.stringify(uiR)}`);
       }
       if (JSON.stringify(uiR.seats) !== JSON.stringify(["S: Human", "N: AI", "W: Human", "E: Human"])) {
@@ -471,8 +474,8 @@ async function checkDialogLayout(page, vp, label, errors) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await waitReady(page);
       const stLegacy = await getState(page);
-      report.persistence.legacy = { mode: stLegacy.mode, seats: stLegacy.seats, ai: stLegacy.aiDifficulty, phys: stLegacy.physics, cam: stLegacy.cameraMode, ortho: stLegacy.orthoView, muted: stLegacy.muted, volume: stLegacy.volume, theme: stLegacy.themeMode };
-      if (stLegacy.mode !== "4p_ffa" || JSON.stringify(stLegacy.seats) !== "[true,false,false,false]" || stLegacy.aiDifficulty !== "Hard" || stLegacy.physics !== "forgiving" || stLegacy.cameraMode !== "fixed" || !stLegacy.orthoView || !stLegacy.muted) {
+      report.persistence.legacy = { mode: stLegacy.mode, seats: stLegacy.seats, ai: stLegacy.aiDifficulty, playerLevel: stLegacy.playerLevel, phys: stLegacy.physics, cam: stLegacy.cameraMode, ortho: stLegacy.orthoView, muted: stLegacy.muted, volume: stLegacy.volume, theme: stLegacy.themeMode };
+      if (stLegacy.mode !== "4p_ffa" || JSON.stringify(stLegacy.seats) !== "[true,false,false,false]" || stLegacy.aiDifficulty !== "Hard" || stLegacy.playerLevel !== 1 || stLegacy.physics !== "forgiving" || stLegacy.cameraMode !== "fixed" || !stLegacy.orthoView || !stLegacy.muted) {
         errors.push(`Legacy prefs load failed: ${JSON.stringify(report.persistence.legacy)}`);
       }
       await ctx.close();

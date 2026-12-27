@@ -109,7 +109,14 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 .a11y-layer{position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;
   clip-path:inset(50%);white-space:nowrap;pointer-events:none;border:0;padding:0;margin:0}
 .a11y-layer button{pointer-events:none;background:hsl(var(--background));color:hsl(var(--foreground))}
-.k-game-slot,.k-display-slot,.k-rules-slot{display:flex;flex-direction:column;gap:10px}
+.k-game-slot,.k-display-slot,.k-rules-slot{display:flex;flex-direction:column;gap:8px}
+.k-game-slot .ngl-group{gap:6px;padding:10px 12px}
+.k-game-slot .ngl-setting-desc{margin:0;line-height:1.25}
+.k-game-slot .ngl-segment-btn{min-height:36px}
+@media (pointer:coarse){.ngl-settings-dialog .ngl-segment-btn{min-height:44px}}
+@media (pointer:coarse) and (min-width:641px) and (min-height:541px){.k-game-slot{gap:6px}.k-game-slot .ngl-group{gap:4px;padding:8px 12px}.k-game-slot .ngl-segmented,.k-game-slot .k-seg-2,.k-game-slot .k-seg-3,.k-game-slot .k-seg-5{padding:2px}}
+.k-level-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 12px}
+.k-level-head .ngl-setting-desc{text-align:right}
 .k-seg-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:3px;border-radius:10px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
 .k-seg-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:3px;border-radius:10px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
 .k-seg-5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:3px;border-radius:10px;background:var(--ngl-bg);border:1px solid var(--ngl-border)}
@@ -357,6 +364,8 @@ function syncGameSlot(){
   const mode = draft.mode || st.mode || "2p";
   const physics = draft.physics || st.physics || "realistic";
   const ai = draft.ai || st.aiDifficulty || "Normal";
+  const playerLevel = Number(draft.playerLevel || st.playerLevel || 1);
+  const clampedPlayerLevel = (playerLevel >= 1 && playerLevel <= 5) ? playerLevel : 1;
   const seats = Array.isArray(draft.seats) ? draft.seats : [true, false, false, false];
   const camMode = resolveCameraMode(st);
   const started = !!st.matchStarted;
@@ -369,6 +378,15 @@ function syncGameSlot(){
   setSegActive(gameSlotRefs.modeBtns, mode);
   setSegActive(gameSlotRefs.physicsBtns, physics);
   setSegActive(gameSlotRefs.aiBtns, ai);
+  setSegActive(gameSlotRefs.playerLevelBtns, String(clampedPlayerLevel));
+  const playerDescs = {
+    1: "Full aim line to first contact + target ring",
+    2: "Long aim line, no target ring",
+    3: "Medium aim line, no target ring",
+    4: "Short aim stub, no target ring",
+    5: "No aim line, power arc only",
+  };
+  gameSlotRefs.playerLevelHint.textContent = playerDescs[clampedPlayerLevel];
   setSegActive(gameSlotRefs.camBtns, camMode);
 
   if (camMode === "fixed") {
@@ -478,7 +496,25 @@ function mountGameSlot(container){
     { id: "Expert", label: "Expert", onClick: () => sendAction(3, 4) },
   ], "k-seg-5");
   ai.wrap.setAttribute("aria-label", "AI difficulty");
-  tuneGroup.append(physTitle, physics.wrap, aiTitle, ai.wrap);
+
+  const lvlHead = document.createElement("div");
+  lvlHead.className = "k-level-head";
+  const lvlTitle = document.createElement("div");
+  lvlTitle.className = "ngl-setting-name";
+  lvlTitle.textContent = "Player Level";
+  const playerLvl = makeSegGroup([
+    { id: "1", label: "Rookie", onClick: () => sendAction(20, 1) },
+    { id: "2", label: "Casual", onClick: () => sendAction(20, 2) },
+    { id: "3", label: "Club", onClick: () => sendAction(20, 3) },
+    { id: "4", label: "Pro", onClick: () => sendAction(20, 4) },
+    { id: "5", label: "Expert", onClick: () => sendAction(20, 5) },
+  ], "k-seg-5");
+  playerLvl.wrap.setAttribute("aria-label", "Player level");
+  const playerLevelHint = document.createElement("p");
+  playerLevelHint.className = "ngl-setting-desc k-level-desc";
+  playerLevelHint.setAttribute("aria-live", "polite");
+  lvlHead.append(lvlTitle, playerLevelHint);
+  tuneGroup.append(physTitle, physics.wrap, aiTitle, ai.wrap, lvlHead, playerLvl.wrap);
 
   const applyNote = document.createElement("p");
   applyNote.className = "k-apply-note";
@@ -510,6 +546,8 @@ function mountGameSlot(container){
     modeBtns: modes.btns,
     physicsBtns: physics.btns,
     aiBtns: ai.btns,
+    playerLevelBtns: playerLvl.btns,
+    playerLevelHint,
     camBtns: cam.btns,
     camHint,
     seatsWrap,

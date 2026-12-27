@@ -1,4 +1,4 @@
-//! Korona (v0.1.17 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.1.18 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
@@ -19,17 +19,19 @@ use macroquad::math::{vec2, Vec2};
 use macroquad::miniquad;
 use macroquad::time::{get_frame_time, get_time};
 use macroquad::window::{next_frame, screen_height, screen_width, Conf};
-use physics::{PhysicsPreset, BASELINE_HALF_SPAN, BASELINE_OFFSET, MOLO_HEIGHT};
-use platform::{push_json_str, DebugCmd};
-use render::{cue_stick_world_endpoints, AimVisual, BoardCamera, BoardRenderer};
-use rules::{
-    clamp_aim_from_pull_local, power_from_span, push_cancel_state, room_along, PushCancel, AiDifficulty, GameMode, MatchConfig, MatchPhase,
-    MatchState, PieceColor, Rng, AI_AIM_DURATION_S, FULL_PULL_SCREEN_FRAC, MAX_AIM_ANGLE_DEG,
-    MIN_SHOT_POWER,
+use physics::{
+    PhysicsPreset, BASELINE_HALF_SPAN, BASELINE_OFFSET, BOARD_OUTER, MOLO_HEIGHT, POCKETS,
 };
+use platform::{push_json_str, DebugCmd};
+use render::{aim_guide_extent, cue_stick_world_endpoints, AimVisual, BoardCamera, BoardRenderer};
 #[cfg(test)]
 #[allow(unused_imports)]
 use rules::power_from_pullback_px;
+use rules::{
+    clamp_aim_from_pull_local, power_from_span, push_cancel_state, room_along, AiDifficulty,
+    GameMode, MatchConfig, MatchPhase, MatchState, PieceColor, PlayerLevel, PushCancel, Rng,
+    AI_AIM_DURATION_S, FULL_PULL_SCREEN_FRAC, MAX_AIM_ANGLE_DEG, MIN_SHOT_POWER,
+};
 use ui::{CoachStep, Overlay, UiAction, UiContext, UiSystem};
 
 const PREFS_KEY: &str = "korona-prefs-v1";
@@ -352,8 +354,13 @@ impl App {
         {
             ("AI is aiming…", false)
         } else if human_aiming {
-            let in_cancel_zone =
-                matches!(self.gesture, Gesture::AimStick { cancel_zone: true, .. });
+            let in_cancel_zone = matches!(
+                self.gesture,
+                Gesture::AimStick {
+                    cancel_zone: true,
+                    ..
+                }
+            );
             if over_cancel {
                 ("Release to cancel shot", true)
             } else if in_cancel_zone {
@@ -461,8 +468,10 @@ impl App {
                 self.state.config.tabletop_tilt = false;
                 self.persist_current_prefs();
                 if reduced_motion || !self.camera_should_rotate() {
-                    self.cam
-                        .snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
+                    self.cam.snap_to_seat_with_tilt(
+                        self.active_camera_seat(),
+                        self.active_camera_tilt(),
+                    );
                 }
             }
             UiAction::SetTabletopTilt(on) => {
@@ -474,8 +483,10 @@ impl App {
                 }
                 self.persist_current_prefs();
                 if reduced_motion || !self.camera_should_rotate() {
-                    self.cam
-                        .snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
+                    self.cam.snap_to_seat_with_tilt(
+                        self.active_camera_seat(),
+                        self.active_camera_tilt(),
+                    );
                 }
             }
             UiAction::SetOrthoView(on) => {
@@ -489,6 +500,11 @@ impl App {
             UiAction::SetAi(diff) => {
                 self.draft_config.ai_difficulty = diff;
                 self.state.config.ai_difficulty = diff;
+                self.persist_current_prefs();
+            }
+            UiAction::SetPlayerLevel(level) => {
+                self.draft_config.player_level = level;
+                self.state.config.player_level = level;
                 self.persist_current_prefs();
             }
             UiAction::SetPhysics(preset) => {
@@ -628,7 +644,10 @@ impl App {
                     self.pending_ai = None;
                     self.cancel_aim();
                     self.state.skip_teikkaus();
-                    self.cam.snap_to_seat_with_tilt(self.state.camera_target_seat(), self.state.camera_tilt_sign());
+                    self.cam.snap_to_seat_with_tilt(
+                        self.state.camera_target_seat(),
+                        self.state.camera_tilt_sign(),
+                    );
                 }
                 DebugCmd::MoveMolo { norm_x } => {
                     if self.state.has_active_banner() {
@@ -1008,8 +1027,20 @@ impl App {
         let span = if dist_px > 1.0 {
             let d = delta / dist_px;
             let g = self.aim_grab;
-            let tx = if d.x > 1e-4 { (sw - 2.0 - g.x) / d.x } else if d.x < -1e-4 { (g.x - 2.0) / -d.x } else { f32::INFINITY };
-            let ty = if d.y > 1e-4 { (sh - 2.0 - g.y) / d.y } else if d.y < -1e-4 { (g.y - 2.0) / -d.y } else { f32::INFINITY };
+            let tx = if d.x > 1e-4 {
+                (sw - 2.0 - g.x) / d.x
+            } else if d.x < -1e-4 {
+                (g.x - 2.0) / -d.x
+            } else {
+                f32::INFINITY
+            };
+            let ty = if d.y > 1e-4 {
+                (sh - 2.0 - g.y) / d.y
+            } else if d.y < -1e-4 {
+                (g.y - 2.0) / -d.y
+            } else {
+                f32::INFINITY
+            };
             base_span.min(tx.min(ty).max(24.0))
         } else {
             base_span
@@ -1020,8 +1051,12 @@ impl App {
         let seat = self.state.active_seat;
         let molo_w = self.state.world.molo.pos;
         let ahead_w = seat.local_to_world(seat.world_to_local(molo_w) + vec2(0.0, 0.1));
-        let a_s = self.cam.world3_to_screen(render::board_to_world3(molo_w, MOLO_HEIGHT * 0.5));
-        let b_s = self.cam.world3_to_screen(render::board_to_world3(ahead_w, MOLO_HEIGHT * 0.5));
+        let a_s = self
+            .cam
+            .world3_to_screen(render::board_to_world3(molo_w, MOLO_HEIGHT * 0.5));
+        let b_s = self
+            .cam
+            .world3_to_screen(render::board_to_world3(ahead_w, MOLO_HEIGHT * 0.5));
         let fwd = (b_s - a_s).try_normalize().unwrap_or(vec2(0.0, -1.0));
         let cancel_span = base_span.min(room_along(self.aim_grab, fwd, sw, sh).max(24.0));
         self.push_cancel = push_cancel_state(delta, fwd, cancel_span);
@@ -1093,7 +1128,9 @@ impl App {
             let fired = !over_cancel
                 && !cancel_zone
                 && self.can_human_shoot()
-                && self.state.release_aimed_shot(self.state.aim_angle_deg, power);
+                && self
+                    .state
+                    .release_aimed_shot(self.state.aim_angle_deg, power);
             if fired {
                 self.audio.play_cue_strike(power);
                 self.strike_flash_t = 0.11;
@@ -1216,6 +1253,11 @@ impl App {
         push_json_str(&mut s, self.state.config.mode.id_str());
         s.push_str(",\"aiDifficulty\":");
         push_json_str(&mut s, self.state.config.ai_difficulty.label());
+        s.push_str(&format!(
+            ",\"playerLevel\":{},\"playerLevelLabel\":",
+            self.state.config.player_level.number()
+        ));
+        push_json_str(&mut s, self.state.config.player_level.label());
         let (b_top_w, b_bot_w, b_left_h, b_right_h, b_min_y, b_max_y) = self
             .cam
             .board_screen_edges_for_viewport(screen_width(), screen_height());
@@ -1250,11 +1292,31 @@ impl App {
             mpos.x,
             mpos.y
         ));
-        let ms = self.cam.board_to_screen(self.state.world.molo.pos, MOLO_HEIGHT * 0.5);
+        let ms = self
+            .cam
+            .board_to_screen(self.state.world.molo.pos, MOLO_HEIGHT * 0.5);
         s.push_str(&format!(",\"moloScreen\":[{:.1},{:.1}]", ms.x, ms.y));
+        let corner = BOARD_OUTER * 0.5;
+        let pts: Vec<String> = POCKETS
+            .iter()
+            .map(|p| {
+                let c = self.cam.board_to_screen(*p, 0.0);
+                let o = self.cam.board_to_screen(p.signum() * corner, 0.0);
+                format!("[{:.1},{:.1},{:.1},{:.1}]", c.x, c.y, o.x, o.y)
+            })
+            .collect();
+        s.push_str(&format!(",\"pocketScreen\":[{}]", pts.join(",")));
+        s.push_str(&format!(
+            ",\"pocketRailClearMm\":{:.2}",
+            self.cam.pocket_rail_clearance() * 1000.0
+        ));
         s.push_str(&format!(
             ",\"aiming\":{},\"aimPower\":{:.4},\"aimAngleDeg\":{:.2}",
             human_aiming, debug_power, self.state.aim_angle_deg
+        ));
+        let (guide_end, max_trace, ring) = aim_guide_extent(&self.state, self.state.aim_angle_deg);
+        s.push_str(&format!(
+            ",\"aimGuideEnd\":{guide_end:.4},\"aimMaxTrace\":{max_trace:.4},\"aimTargetRing\":{ring}"
         ));
         s.push_str(&format!(
             ",\"debt\":[{},{},{},{}],\"mummoCount\":{},\"muted\":{},\"volume\":{:.2},\"darkMode\":{}",
@@ -1273,6 +1335,11 @@ impl App {
         push_json_str(&mut s, self.draft_config.physics_preset.id_str());
         s.push_str(",\"ai\":");
         push_json_str(&mut s, self.draft_config.ai_difficulty.label());
+        s.push_str(&format!(
+            ",\"playerLevel\":{},\"playerLevelLabel\":",
+            self.draft_config.player_level.number()
+        ));
+        push_json_str(&mut s, self.draft_config.player_level.label());
         s.push_str(",\"cameraMode\":");
         push_json_str(&mut s, draft_cam_mode);
         s.push_str(&format!(
@@ -1308,7 +1375,11 @@ impl App {
         } else {
             s.push_str("null");
         }
-        s.push_str(&format!(",\"postShotBlocking\":{},\"aiDelayS\":{}", self.state.is_post_shot_busy(), AI_AIM_DURATION_S));
+        s.push_str(&format!(
+            ",\"postShotBlocking\":{},\"aiDelayS\":{}",
+            self.state.is_post_shot_busy(),
+            AI_AIM_DURATION_S
+        ));
         s.push_str(",\"status\":");
         push_json_str(&mut s, status_strip_text);
         s.push('}');
@@ -1402,6 +1473,9 @@ fn parse_prefs(raw: &str) -> (MatchConfig, bool, f32, i32) {
             "ai" => {
                 cfg.ai_difficulty = AiDifficulty::from_label(v.trim());
             }
+            "playerLevel" => {
+                cfg.player_level = PlayerLevel::from_pref(v);
+            }
             "physics" => {
                 cfg.physics_preset = if v.trim() == "forgiving" {
                     PhysicsPreset::Forgiving
@@ -1448,9 +1522,10 @@ fn format_prefs(cfg: &MatchConfig, muted: bool, volume: f32, theme_mode: i32) ->
         .collect();
     let vol_pct = (volume.clamp(0.0, 1.0) * 100.0).round() as i32;
     format!(
-        "mode={}\nseats={seats}\nai={}\nphysics={}\nrotate={}\ntabletop={}\northo={}\nmuted={}\nvolume={vol_pct}\ntheme={}\n",
+        "mode={}\nseats={seats}\nai={}\nplayerLevel={}\nphysics={}\nrotate={}\ntabletop={}\northo={}\nmuted={}\nvolume={vol_pct}\ntheme={}\n",
         cfg.mode.id_str(),
         cfg.ai_difficulty.label(),
+        cfg.player_level.number(),
         cfg.physics_preset.id_str(),
         if cfg.rotate_to_shooter { 1 } else { 0 },
         if cfg.tabletop_tilt { 1 } else { 0 },
@@ -1485,8 +1560,7 @@ async fn main() {
 
         // 1. Drain accessibility DOM actions, audio/theme updates, & `?debug=1` commands.
         if let Some((muted, volume)) = platform::take_audio_update() {
-            let changed =
-                app.audio.muted != muted || (app.audio.volume - volume).abs() > 0.005;
+            let changed = app.audio.muted != muted || (app.audio.volume - volume).abs() > 0.005;
             app.audio.muted = muted;
             app.audio.set_volume(volume);
             if changed {
@@ -1529,7 +1603,12 @@ async fn main() {
         // 3. Update 3D camera: fixed on human's side unless multi-side pass-and-play with Rotate On.
         let snap_cam = reduced_motion || !app.camera_should_rotate();
         app.cam.set_ortho(app.active_camera_ortho());
-        app.cam.update_with_tilt(app.active_camera_seat(), app.active_camera_tilt(), snap_cam, dt);
+        app.cam.update_with_tilt(
+            app.active_camera_seat(),
+            app.active_camera_tilt(),
+            snap_cam,
+            dt,
+        );
 
         // 4. Render 3D birch board, discs, molo, aim guide, and tapered cue stick.
         let (stick_power, stick_clamped, over_cancel, pointer_aiming) = match &app.gesture {
@@ -1549,8 +1628,8 @@ async fn main() {
             in_play_aim && app.can_human_shoot() && (pointer_aiming || app.keyboard_aim_visible);
         let show_stick = in_play_aim && (app.can_human_shoot() || app.pending_ai.is_some());
         let show_aim = in_play_aim && (human_aiming || app.pending_ai.is_some());
-        let aim_clamped =
-            (pointer_aiming && stick_clamped) || (app.keyboard_aim_visible && app.keyboard_aim_clamped);
+        let aim_clamped = (pointer_aiming && stick_clamped)
+            || (app.keyboard_aim_visible && app.keyboard_aim_clamped);
         let eff_power = stick_power.unwrap_or(app.state.aim_power);
 
         let show_slide_arrows = app.overlay == Overlay::None
@@ -1648,6 +1727,7 @@ mod tests {
             mode: GameMode::FourPartners,
             seat_human: [true, true, false, true],
             ai_difficulty: AiDifficulty::Expert,
+            player_level: PlayerLevel::Club,
             physics_preset: PhysicsPreset::Forgiving,
             rotate_to_shooter: false,
             tabletop_tilt: false,
@@ -1658,6 +1738,7 @@ mod tests {
         assert_eq!(loaded.mode, GameMode::FourPartners);
         assert_eq!(loaded.seat_human, [true, true, false, true]);
         assert_eq!(loaded.ai_difficulty, AiDifficulty::Expert);
+        assert_eq!(loaded.player_level, PlayerLevel::Club);
         assert_eq!(loaded.physics_preset, PhysicsPreset::Forgiving);
         assert!(!loaded.rotate_to_shooter);
         assert!(!loaded.tabletop_tilt);
@@ -1667,28 +1748,42 @@ mod tests {
         assert_eq!(theme, 2);
 
         // Order independence: seats before mode must still be preserved.
-        let reversed = "seats=1010\nmode=2p\ntabletop=1\nrotate=0\n";
+        let reversed = "seats=1010\nmode=2p\nplayerLevel=5\ntabletop=1\nrotate=0\n";
         let (loaded2, muted2, vol2, theme2) = parse_prefs(reversed);
         assert_eq!(loaded2.mode, GameMode::TwoPlayer);
         assert_eq!(loaded2.seat_human, [true, false, true, false]);
+        assert_eq!(loaded2.player_level, PlayerLevel::Expert);
         assert!(loaded2.tabletop_tilt);
         assert!(loaded2.tabletop_active());
         assert!(!muted2);
         assert!((vol2 - 0.8).abs() < 0.01);
         assert_eq!(theme2, 0);
 
-        // Legacy v0.1.16 prefs without seats/volume/theme stay backward compatible.
-        let legacy = "mode=4p_ffa\nai=Hard\nphysics=forgiving\nrotate=0\ntabletop=0\northo=1\nmuted=1\n";
+        // Legacy v0.1.16/v0.1.17 prefs without playerLevel/seats/volume/theme stay backward compatible.
+        let legacy =
+            "mode=4p_ffa\nai=Hard\nphysics=forgiving\nrotate=0\ntabletop=0\northo=1\nmuted=1\n";
         let (loaded3, muted3, vol3, theme3) = parse_prefs(legacy);
         assert_eq!(loaded3.mode, GameMode::FourFfa);
         assert_eq!(loaded3.seat_human, [true, false, false, false]);
         assert_eq!(loaded3.ai_difficulty, AiDifficulty::Hard);
+        assert_eq!(loaded3.player_level, PlayerLevel::Rookie);
         assert_eq!(loaded3.physics_preset, PhysicsPreset::Forgiving);
         assert!(!loaded3.rotate_to_shooter);
         assert!(loaded3.ortho_view);
         assert!(muted3);
         assert!((vol3 - 0.8).abs() < 0.01);
         assert_eq!(theme3, 0);
+
+        // Invalid playerLevel values fall back safely to Rookie (1).
+        for bad in [
+            "playerLevel=0\n",
+            "playerLevel=6\n",
+            "playerLevel=bogus\n",
+            "playerLevel=\n",
+        ] {
+            let (cfg_bad, _, _, _) = parse_prefs(bad);
+            assert_eq!(cfg_bad.player_level, PlayerLevel::Rookie, "bad={bad:?}");
+        }
 
         cfg.tabletop_tilt = true;
         assert_eq!(camera_mode_id(&cfg), "tabletop");
