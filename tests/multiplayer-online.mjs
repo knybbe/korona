@@ -410,9 +410,9 @@ try {
     await waitReady(pg);
     await openGameTab(pg);
     const v = await versionTexts(pg);
-    check(v.badge.includes("v0.2.0"), `${label}: version badge must contain v0.2.0 (got "${v.badge}")`);
+    check(v.badge.includes("v0.2.1"), `${label}: version badge must contain v0.2.1 (got "${v.badge}")`);
     check(!/__VERSION__|Preview/.test(v.badge), `${label}: version badge must not contain __VERSION__/Preview ("${v.badge}")`);
-    check(v.subtitle.trim() === "v0.2.0", `${label}: Settings header version must be exactly v0.2.0 (got "${v.subtitle}")`);
+    check(v.subtitle.trim() === "v0.2.1", `${label}: Settings header version must be exactly v0.2.1 (got "${v.subtitle}")`);
     check(!/__VERSION__|Preview/.test(v.pill), `${label}: loading pill must not contain __VERSION__/Preview ("${v.pill}")`);
     check(!v.html, `${label}: page still contains a raw __VERSION__ placeholder`);
     check(!v.preview, `${label}: UI text still contains "Preview"`);

@@ -656,8 +656,8 @@ export function createKoronaOnline(opts) {
     who.append(dot, whoText);
     badge.append(who, btn("Sign Out", "ngl-btn ngl-btn-secondary k-ol-small", signOut));
 
-    const create = el("div", "ngl-group k-ol-group");
-    create.append(el("div", "ngl-setting-name", "Create Room"));
+    const create = el("div", "ngl-group k-ol-group k-ol-create");
+    create.append(el("div", "ngl-setting-name k-ol-create-title", "Create Room"));
     const modeSeg = seg(
       [
         { id: "2p", label: "2P" },
@@ -699,7 +699,7 @@ export function createKoronaOnline(opts) {
     const createBtn = btn("Create Room", "ngl-btn ngl-btn-primary k-ol-wide", createRoom);
     create.append(modeSeg, physSeg, aiTitle, aiSeg, createBtn);
 
-    const join = el("div", "ngl-group k-ol-group");
+    const join = el("div", "ngl-group k-ol-group k-ol-join");
     join.append(el("div", "ngl-setting-name", "Join by Code"));
     const jrow = el("form", "k-ol-join-row");
     jrow.noValidate = true;
@@ -730,13 +730,22 @@ export function createKoronaOnline(opts) {
 
     const list = el("div", "ngl-group k-ol-group");
     const head = el("div", "k-ol-list-head");
-    head.append(el("div", "ngl-setting-name", "Open Rooms"), btn("Refresh", "ngl-btn ngl-btn-secondary k-ol-small", refreshRooms));
+    const pager = el("div", "k-ol-pager");
+    const pageLabel = el("span", "k-ol-page-label");
+    pageLabel.setAttribute("aria-live", "polite");
+    const prev = btn("‹", "ngl-btn ngl-btn-secondary", () => { roomPage--; render(); });
+    const next = btn("›", "ngl-btn ngl-btn-secondary", () => { roomPage++; render(); });
+    prev.setAttribute("aria-label", "Previous rooms");
+    next.setAttribute("aria-label", "Next rooms");
+    pager.append(prev, pageLabel, next);
+    pager.hidden = true;
+    head.append(el("div", "ngl-setting-name", "Open Rooms"), pager, btn("Refresh", "ngl-btn ngl-btn-secondary k-ol-small", refreshRooms));
     const ul = el("ul", "k-ol-rooms");
     ul.setAttribute("aria-label", "Open rooms");
     list.append(head, ul);
 
     root.append(badge, create, join, list);
-    refs = { view: "picker", err, ul, codeInput, createBtn };
+    refs = { view: "picker", err, ul, codeInput, createBtn, pager, pageLabel, prev, next };
   }
 
   function seatRow(room, s) {
@@ -872,6 +881,11 @@ export function createKoronaOnline(opts) {
 
   let slotRoot = null;
   let lastViewKey = "";
+  let roomPage = 0;
+  const compactRooms = window.matchMedia("(max-width: 640px) and (max-height: 700px), (min-height: 701px)");
+  window.addEventListener("resize", () => {
+    if (refs && refs.view === "picker") render();
+  });
 
   function viewKey() {
     const v = currentView();
@@ -913,7 +927,22 @@ export function createKoronaOnline(opts) {
       if (!st.rooms.length) {
         refs.ul.appendChild(el("li", "k-ol-empty", st.roomsLoaded ? "No open rooms right now." : "Loading…"));
       }
-      for (const r of st.rooms) {
+      let visibleRooms = st.rooms;
+      let pages = 1;
+      if (compactRooms.matches) {
+        let size = window.innerHeight <= 620 ? 3 : window.innerHeight <= 700 ? 4 : 3;
+        if (st.roomError) size--;
+        pages = Math.max(1, Math.ceil(st.rooms.length / size));
+        roomPage = Math.max(0, Math.min(roomPage, pages - 1));
+        visibleRooms = st.rooms.slice(roomPage * size, (roomPage + 1) * size);
+      } else {
+        roomPage = 0;
+      }
+      refs.pager.hidden = pages <= 1;
+      refs.pageLabel.textContent = (roomPage + 1) + "/" + pages;
+      refs.prev.disabled = roomPage === 0;
+      refs.next.disabled = roomPage >= pages - 1;
+      for (const r of visibleRooms) {
         const li = el("li", "k-ol-room");
         const info = el("span", "k-ol-room-info");
         info.append(el("strong", "", r.code), el("span", "", ` ${r.hostName} · ${MODE_LABEL[r.mode] || r.mode} · ${r.humanCount}/${r.maxSeats}`));
@@ -933,14 +962,18 @@ export function createKoronaOnline(opts) {
     container.appendChild(slotRoot);
     render();
     // Zero network traffic until the Online tab is actually opened (offline play untouched).
-    const panel = container.closest(".ngl-tabpanel");
-    if (panel && typeof MutationObserver === "function") {
-      const mo = new MutationObserver(() => {
+    const attach = () => {
+      const panel = container.closest(".ngl-tabpanel");
+      if (panel && typeof MutationObserver === "function") {
+        const mo = new MutationObserver(() => {
+          if (!panel.hidden) onTabShown();
+        });
+        mo.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
         if (!panel.hidden) onTabShown();
-      });
-      mo.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
-      if (!panel.hidden) onTabShown();
-    }
+      }
+    };
+    if (container.closest(".ngl-tabpanel")) attach();
+    else queueMicrotask(attach);
   }
 
   function onWasmReady() {

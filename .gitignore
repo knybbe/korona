@@ -5,3 +5,4 @@
 .DS_Store
 worker/.wrangler/
 .claude-brief-*.md
+/qa-screenshots-v021/
