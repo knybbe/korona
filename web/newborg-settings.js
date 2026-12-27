@@ -257,8 +257,10 @@ export function createGameSettings(config = {}) {
 
   const hasGameSlot = Boolean(config.gameSlot);
   const hasRulesSlot = Boolean(config.rulesSlot);
+  const hasOnlineSlot = Boolean(config.onlineSlot);
   const availableTabs = [];
   if (hasGameSlot) availableTabs.push({ id: 'game', label: 'Game' });
+  if (hasOnlineSlot) availableTabs.push({ id: 'online', label: 'Online' });
   if (actions.length > 0) availableTabs.push({ id: 'controls', label: 'Controls' });
   if (audioEnabled) availableTabs.push({ id: 'audio', label: 'Audio' });
   if (themesEnabled || displayOptions.length > 0 || config.displaySlot) {
@@ -373,6 +375,7 @@ export function createGameSettings(config = {}) {
   let gameSlotMounted = false;
   let displaySlotMounted = false;
   let rulesSlotMounted = false;
+  let onlineSlotMounted = false;
   let pressedOutside = false;
 
   function persist() {
@@ -908,6 +911,18 @@ export function createGameSettings(config = {}) {
     renderDisplay();
   }
 
+  function buildOnlinePanel(panelInner) {
+    const slotContainer = createEl('div', 'ngl-online-slot');
+    panelInner.appendChild(slotContainer);
+    if (onlineSlotMounted) return;
+    onlineSlotMounted = true;
+    if (typeof config.onlineSlot === 'function') {
+      config.onlineSlot(slotContainer, api);
+    } else if (config.onlineSlot && typeof config.onlineSlot === 'object') {
+      slotContainer.appendChild(config.onlineSlot);
+    }
+  }
+
   function buildRulesPanel(panelInner) {
     const slotContainer = createEl('div', 'ngl-rules-slot');
     panelInner.appendChild(slotContainer);
@@ -1037,6 +1052,7 @@ export function createGameSettings(config = {}) {
     let maxPanelHeight = 0;
 
     for (const panel of tabPanels.values()) {
+      if (panel.dataset.nglNoMeasure === '1') continue;
       const wasHidden = panel.hidden;
       if (wasHidden) {
         panel.style.position = 'absolute';
@@ -1145,6 +1161,11 @@ export function createGameSettings(config = {}) {
       if (tab.id === 'audio') buildAudioPanel(inner);
       if (tab.id === 'display') buildDisplayPanel(inner);
       if (tab.id === 'rules') buildRulesPanel(inner);
+      if (tab.id === 'online') {
+        // Online content scrolls inside the body; it never grows the shared dialog height.
+        panel.dataset.nglNoMeasure = '1';
+        buildOnlinePanel(inner);
+      }
 
       panel.appendChild(inner);
       tabPanels.set(tab.id, panel);

@@ -1,0 +1,29 @@
+# Korona online multiplayer edge (v0.2.0).
+# Secrets (set with `wrangler secret put`): TOKEN_SECRET
+# NEVER set DEV_BYPASS_AUTH here: it is only passed via `--var` to local `wrangler dev` for tests.
+name = "korona-edge"
+main = "src/index.mjs"
+compatibility_date = "2025-01-01"
+
+[vars]
+CITY_BAKE_UNLOCK_URL = "https://city-bake-edge.knybbe.workers.dev/unlock"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "KoronaRoom"
+
+[[durable_objects.bindings]]
+name = "AUTH"
+class_name = "AuthLimiter"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "RoomDirectory"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["KoronaRoom", "AuthLimiter", "RoomDirectory"]
+
+[[services]]
+binding = "CITY_BAKE"
+service = "city-bake-edge"

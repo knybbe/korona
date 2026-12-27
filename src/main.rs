@@ -1,7 +1,8 @@
-//! Korona (v0.1.18 Preview) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
+//! Korona (v0.2.0) — Finnish wooden disc table game in Rust + macroquad 0.4.16.
 
 mod ai;
 mod audio;
+mod online;
 mod physics;
 mod platform;
 mod render;
@@ -19,10 +20,11 @@ use macroquad::math::{vec2, Vec2};
 use macroquad::miniquad;
 use macroquad::time::{get_frame_time, get_time};
 use macroquad::window::{next_frame, screen_height, screen_width, Conf};
+use online::{AimThrottle, OnlineConfig};
 use physics::{
     PhysicsPreset, BASELINE_HALF_SPAN, BASELINE_OFFSET, BOARD_OUTER, MOLO_HEIGHT, POCKETS,
 };
-use platform::{push_json_str, DebugCmd};
+use platform::{push_json_str, DebugCmd, OnlineCmd};
 use render::{aim_guide_extent, cue_stick_world_endpoints, AimVisual, BoardCamera, BoardRenderer};
 #[cfg(test)]
 #[allow(unused_imports)]
@@ -32,6 +34,7 @@ use rules::{
     GameMode, MatchConfig, MatchPhase, MatchState, PieceColor, PlayerLevel, PushCancel, Rng,
     AI_AIM_DURATION_S, FULL_PULL_SCREEN_FRAC, MAX_AIM_ANGLE_DEG, MIN_SHOT_POWER,
 };
+use std::collections::VecDeque;
 use ui::{CoachStep, Overlay, UiAction, UiContext, UiSystem};
 
 const PREFS_KEY: &str = "korona-prefs-v1";
@@ -154,6 +157,30 @@ impl miniquad::EventHandler for InputCollector {
     }
 }
 
+/// Inbound online events, applied strictly in order once the local simulation allows.
+enum Inbound {
+    Shot {
+        seat: rules::Seat,
+        molo_x: f32,
+        angle_deg: f32,
+        power01: f32,
+    },
+    Snapshot {
+        raw: String,
+        waited: f32,
+    },
+}
+
+/// After simulating a remote shot, local control waits for its authority's settled snapshot.
+struct SnapWait {
+    shot_count: u32,
+    settled_for: f32,
+}
+
+/// Safety timeouts (seconds) so a lost snapshot or a dropped peer never freezes a match.
+const SNAPSHOT_SETTLE_TIMEOUT_S: f32 = 5.0;
+const SNAPSHOT_MOVING_TIMEOUT_S: f32 = 15.0;
+
 struct PendingAi {
     plan: AiPlan,
     timer: f32,
@@ -193,6 +220,15 @@ struct App {
     observed_turn_sig: (MatchPhase, rules::Seat, u32, u32),
     last_published_state: String,
     debug_enabled: bool,
+    online: OnlineConfig,
+    online_inbox: VecDeque<Inbound>,
+    online_wait: Option<SnapWait>,
+    online_emit_settle: bool,
+    online_aim: AimThrottle,
+    remote_aim_power: f32,
+    online_syncs: u32,
+    online_drift: u32,
+    online_rejected: u32,
 }
 
 impl App {
@@ -248,6 +284,15 @@ impl App {
             observed_turn_sig: (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX),
             last_published_state: String::new(),
             debug_enabled,
+            online: OnlineConfig::default(),
+            online_inbox: VecDeque::new(),
+            online_wait: None,
+            online_emit_settle: false,
+            online_aim: AimThrottle::default(),
+            remote_aim_power: 0.0,
+            online_syncs: 0,
+            online_drift: 0,
+            online_rejected: 0,
         }
     }
 
@@ -383,7 +428,7 @@ impl App {
     }
 
     fn prefs_cfg(&self) -> &MatchConfig {
-        if self.match_started {
+        if self.match_started && !self.online.enabled {
             &self.state.config
         } else {
             &self.draft_config
@@ -400,6 +445,9 @@ impl App {
     }
 
     fn camera_should_rotate(&self) -> bool {
+        if self.online.enabled {
+            return false;
+        }
         let cfg = if !self.match_started {
             &self.draft_config
         } else {
@@ -409,7 +457,9 @@ impl App {
     }
 
     fn active_camera_seat(&self) -> rules::Seat {
-        if !self.match_started {
+        if self.online.enabled {
+            self.online.camera_seat()
+        } else if !self.match_started {
             self.draft_config.camera_target_seat(self.state.active_seat)
         } else {
             self.state.camera_target_seat()
@@ -417,7 +467,13 @@ impl App {
     }
 
     fn active_camera_tilt(&self) -> f32 {
-        if !self.match_started {
+        if self.online.enabled {
+            if self.state.config.ortho_view {
+                0.0
+            } else {
+                1.0
+            }
+        } else if !self.match_started {
             self.draft_config.camera_tilt_sign(self.state.active_seat)
         } else {
             self.state.camera_tilt_sign()
@@ -433,6 +489,23 @@ impl App {
     }
 
     fn apply_action(&mut self, action: UiAction, reduced_motion: bool) {
+        if self.online.enabled {
+            match action {
+                // Online matches are started / rematched from the Online tab only.
+                UiAction::StartMatch | UiAction::SkipTeikkaus => return,
+                UiAction::PlayAgain => {
+                    self.cancel_aim();
+                    platform::open_settings_tab(5);
+                    return;
+                }
+                UiAction::SetAi(diff) => {
+                    self.draft_config.ai_difficulty = diff;
+                    self.persist_current_prefs();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match action {
             UiAction::SetMode(m) => {
                 if self.draft_config.mode != m {
@@ -586,7 +659,7 @@ impl App {
                 platform::notify_muted(self.audio.muted);
             }
             UiAction::OpenSetup => {
-                if self.match_started {
+                if self.match_started && !self.online.enabled {
                     self.draft_config = self.state.config.clone();
                 }
                 self.cancel_aim();
@@ -635,6 +708,7 @@ impl App {
                 DebugCmd::SetSeed { seed } => {
                     self.rng.reseed(seed);
                 }
+                DebugCmd::SkipTeikkaus if self.online.enabled => {}
                 DebugCmd::SkipTeikkaus => {
                     if !self.match_started {
                         self.state = MatchState::new(self.draft_config.clone());
@@ -649,6 +723,8 @@ impl App {
                         self.state.camera_tilt_sign(),
                     );
                 }
+                DebugCmd::MoveMolo { .. } if self.online.enabled && !self.can_human_shoot() => {}
+                DebugCmd::Shoot { .. } if self.online.enabled && !self.can_human_shoot() => {}
                 DebugCmd::MoveMolo { norm_x } => {
                     if self.state.has_active_banner() {
                         self.state.dismiss_banner();
@@ -688,13 +764,19 @@ impl App {
             && (self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus)
             && !self.state.is_post_shot_busy()
             && self.state.is_active_human()
+            && (!self.online.enabled
+                || (self.online.local_controls(self.state.active_seat)
+                    && self.online_wait.is_none()
+                    && self.online_inbox.is_empty()))
     }
 
     fn fire_shot(&mut self, angle_deg: f32, power01: f32) {
         let was_phase = self.state.phase;
         let was_human = self.state.is_active_human();
         let p = power01.clamp(MIN_SHOT_POWER, 1.0);
+        let online_x = self.online_pre_shot();
         if self.state.execute_shot_polar(angle_deg, p).is_ok() {
+            self.online_post_shot(online_x);
             self.audio.play_cue_strike(p);
             self.strike_flash_t = 0.11;
             self.keyboard_aim_visible = false;
@@ -901,7 +983,7 @@ impl App {
 
         self.collector.events.clear();
         repeat_all_miniquad_input(&mut self.collector, self.input_sub);
-        let events: Vec<PointerEv> = self.collector.events.drain(..).collect();
+        let events: Vec<PointerEv> = std::mem::take(&mut self.collector.events);
 
         for ev in events {
             match ev {
@@ -1125,13 +1207,21 @@ impl App {
         } = finished
         {
             let was_phase = self.state.phase;
-            let fired = !over_cancel
+            let can_fire = !over_cancel
                 && !cancel_zone
                 && self.can_human_shoot()
+                && !rules::is_release_cancelled(power);
+            let online_x = if can_fire {
+                self.online_pre_shot()
+            } else {
+                None
+            };
+            let fired = can_fire
                 && self
                     .state
                     .release_aimed_shot(self.state.aim_angle_deg, power);
             if fired {
+                self.online_post_shot(online_x);
                 self.audio.play_cue_strike(power);
                 self.strike_flash_t = 0.11;
                 if was_phase == MatchPhase::Aim {
@@ -1153,7 +1243,17 @@ impl App {
     }
 
     fn update_ai(&mut self, dt: f32) {
-        if self.overlay != Overlay::None || self.state.is_post_shot_busy() {
+        if self.online.enabled
+            && (!self.online.is_authority_for(self.state.active_seat)
+                || self.online_wait.is_some()
+                || !self.online_inbox.is_empty())
+        {
+            self.pending_ai = None;
+            return;
+        }
+        // Online AI turns keep running on the host even while its settings sheet is open.
+        let overlay_blocks = self.overlay != Overlay::None && !self.online.enabled;
+        if overlay_blocks || self.state.is_post_shot_busy() {
             self.pending_ai = None;
             return;
         }
@@ -1197,6 +1297,395 @@ impl App {
         }
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Online multiplayer (v0.2.0)
+    // ---------------------------------------------------------------------------------------
+
+    /// Canonicalize the molo placement right before an authoritative online shot so every
+    /// client reproduces the identical `place_molo_norm(x)` computation. Returns the wire x.
+    fn online_pre_shot(&mut self) -> Option<f32> {
+        if !self.online.enabled || !self.online.is_authority_for(self.state.active_seat) {
+            return None;
+        }
+        let x = self.state.molo_norm_x;
+        self.state.place_molo_norm(x);
+        Some(x)
+    }
+
+    fn online_post_shot(&mut self, online_x: Option<f32>) {
+        if let Some(x) = online_x {
+            platform::online_emit(
+                online::EMIT_SHOT,
+                x,
+                self.state.aim_angle_deg,
+                self.state.aim_power,
+                "",
+            );
+            self.online_emit_settle = true;
+            self.online_aim.reset();
+        }
+    }
+
+    fn start_online(&mut self, cmd: OnlineCmd) {
+        let OnlineCmd::Start {
+            local_room_seat,
+            mode,
+            physics,
+            ai_level,
+            is_host,
+            ai_mask,
+            seed,
+        } = cmd
+        else {
+            return;
+        };
+        let mode = online::mode_from_index(mode);
+        let local_seat =
+            online::room_to_game_seat(mode, local_room_seat).unwrap_or(rules::Seat::South);
+        let seat_is_ai = online::ai_mask_to_seats(mode, ai_mask);
+        let mut seat_human = [false; 4];
+        for &seat in mode.active_seats() {
+            seat_human[seat as usize] = !seat_is_ai[seat as usize];
+        }
+        let cfg = MatchConfig {
+            mode,
+            seat_human,
+            ai_difficulty: AiDifficulty::from_index(ai_level),
+            player_level: self.draft_config.player_level,
+            physics_preset: if physics == 1 {
+                PhysicsPreset::Forgiving
+            } else {
+                PhysicsPreset::Realistic
+            },
+            rotate_to_shooter: false,
+            tabletop_tilt: false,
+            ortho_view: self.draft_config.ortho_view,
+        };
+        let names = if self.online.enabled && self.online.mode == mode {
+            std::mem::take(&mut self.online.names)
+        } else {
+            Default::default()
+        };
+        self.online = OnlineConfig {
+            enabled: true,
+            mode,
+            local_seat,
+            seat_is_ai,
+            is_host,
+            names,
+        };
+        self.state = MatchState::new(cfg);
+        // Online matches skip Teikkaus: Seat 0 (South) breaks.
+        self.state.skip_teikkaus();
+        self.state.last_result = format!(
+            "Online match · {} breaks",
+            self.online.seat_name(rules::Seat::South)
+        );
+        self.match_started = true;
+        self.overlay = Overlay::None;
+        self.pending_ai = None;
+        self.rng.reseed((seed as u64) ^ 0x6B6F_726F_6E61_0200);
+        self.online_inbox.clear();
+        self.online_wait = None;
+        self.online_emit_settle = false;
+        self.online_aim.reset();
+        self.remote_aim_power = 0.0;
+        self.online_syncs = 0;
+        self.online_drift = 0;
+        self.online_rejected = 0;
+        self.observed_turn_sig = (MatchPhase::Moving, rules::Seat::South, u32::MAX, u32::MAX);
+        self.cancel_aim();
+        self.cam.set_ortho(self.state.config.ortho_view);
+        self.cam
+            .snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
+    }
+
+    fn stop_online(&mut self) {
+        if !self.online.enabled {
+            return;
+        }
+        self.online = OnlineConfig::default();
+        self.online_inbox.clear();
+        self.online_wait = None;
+        self.online_emit_settle = false;
+        self.pending_ai = None;
+        self.cancel_aim();
+        self.state = MatchState::new(self.draft_config.clone());
+        self.match_started = false;
+        self.cam.set_ortho(self.draft_config.ortho_view);
+        self.cam
+            .snap_to_seat_with_tilt(self.active_camera_seat(), self.active_camera_tilt());
+    }
+
+    fn process_online_cmds(&mut self) {
+        for cmd in platform::take_online_cmds() {
+            match cmd {
+                OnlineCmd::Start { .. } => self.start_online(cmd),
+                OnlineCmd::Stop => self.stop_online(),
+                OnlineCmd::SetNames(raw) => {
+                    self.online.set_names_from_room_list(&raw);
+                }
+                OnlineCmd::SetAiMask { ai_mask, is_host } => {
+                    if !self.online.enabled {
+                        continue;
+                    }
+                    let mode = self.online.mode;
+                    self.online.seat_is_ai = online::ai_mask_to_seats(mode, ai_mask);
+                    self.online.is_host = is_host;
+                    for &seat in mode.active_seats() {
+                        self.state.config.seat_human[seat as usize] =
+                            !self.online.seat_is_ai[seat as usize];
+                    }
+                    self.pending_ai = None;
+                }
+                OnlineCmd::RemoteAim {
+                    room_seat,
+                    molo_x,
+                    angle_deg,
+                    power01,
+                } => self.apply_remote_aim(room_seat, molo_x, angle_deg, power01),
+                OnlineCmd::RemoteShot {
+                    room_seat,
+                    molo_x,
+                    angle_deg,
+                    power01,
+                } => {
+                    if !self.online.enabled {
+                        continue;
+                    }
+                    match online::room_to_game_seat(self.online.mode, room_seat) {
+                        Some(seat) => self.online_inbox.push_back(Inbound::Shot {
+                            seat,
+                            molo_x,
+                            angle_deg,
+                            power01,
+                        }),
+                        None => self.online_rejected += 1,
+                    }
+                }
+                OnlineCmd::ApplySnapshot(raw) => {
+                    if self.online.enabled && self.online_inbox.len() < 64 {
+                        self.online_inbox
+                            .push_back(Inbound::Snapshot { raw, waited: 0.0 });
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_remote_aim(&mut self, room_seat: usize, molo_x: f32, angle_deg: f32, power01: f32) {
+        if !self.online.enabled
+            || !self.online_inbox.is_empty()
+            || self.online_wait.is_some()
+            || self.state.is_post_shot_busy()
+            || !(self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus)
+        {
+            return;
+        }
+        let Some(seat) = online::room_to_game_seat(self.online.mode, room_seat) else {
+            return;
+        };
+        if !self.online.accepts_remote(seat, self.state.active_seat) {
+            return;
+        }
+        if let Some((x, a, p)) = online::sanitize_aim(molo_x, angle_deg, power01) {
+            self.state.place_molo_norm(x);
+            self.state.aim_angle_deg = a;
+            self.state.aim_power = p;
+            self.remote_aim_power = p;
+        }
+    }
+
+    /// Apply queued remote shots / snapshots in order once the local simulation allows it.
+    fn pump_online_inbox(&mut self, dt: f32) {
+        if !self.online.enabled {
+            return;
+        }
+        if let Some(w) = &mut self.online_wait {
+            if self.state.phase != MatchPhase::Moving {
+                w.settled_for += dt;
+                if w.settled_for > SNAPSHOT_SETTLE_TIMEOUT_S {
+                    platform::log("korona-online: snapshot timeout, continuing with local result");
+                    self.online_wait = None;
+                }
+            }
+        }
+        let moving = self.state.phase == MatchPhase::Moving || self.state.is_post_shot_busy();
+        while let Some(front) = self.online_inbox.front_mut() {
+            match front {
+                Inbound::Snapshot { waited, .. } => {
+                    *waited += dt;
+                    if moving && *waited < SNAPSHOT_MOVING_TIMEOUT_S {
+                        break;
+                    }
+                    let Some(Inbound::Snapshot { raw, .. }) = self.online_inbox.pop_front() else {
+                        break;
+                    };
+                    self.apply_online_snapshot(&raw);
+                    if self.state.phase == MatchPhase::Moving {
+                        break;
+                    }
+                }
+                Inbound::Shot { .. } => {
+                    if self.state.phase == MatchPhase::Moving
+                        || self.state.is_post_shot_busy()
+                        || self.online_wait.is_some()
+                    {
+                        break;
+                    }
+                    let Some(Inbound::Shot {
+                        seat,
+                        molo_x,
+                        angle_deg,
+                        power01,
+                    }) = self.online_inbox.pop_front()
+                    else {
+                        break;
+                    };
+                    self.execute_remote_shot(seat, molo_x, angle_deg, power01);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn apply_online_snapshot(&mut self, raw: &str) {
+        let Some(snap_shots) = online::snapshot_shot_count(raw) else {
+            self.online_rejected += 1;
+            return;
+        };
+        if snap_shots < self.state.shot_count {
+            // Stale (an older shot already superseded locally).
+            return;
+        }
+        // Drift is only meaningful for a shot this client simulated itself (not a rejoin).
+        let simulated_here = self
+            .online_wait
+            .as_ref()
+            .map(|w| w.shot_count == snap_shots)
+            .unwrap_or(false);
+        let local_matches = !simulated_here
+            || (self.state.phase != MatchPhase::Moving
+                && snap_shots == self.state.shot_count
+                && online::encode_snapshot(&self.state) == raw);
+        match online::apply_snapshot(&mut self.state, raw) {
+            Ok(()) => {
+                self.online_syncs += 1;
+                if !local_matches {
+                    self.online_drift += 1;
+                }
+                if self
+                    .online_wait
+                    .as_ref()
+                    .map(|w| snap_shots >= w.shot_count)
+                    .unwrap_or(true)
+                {
+                    self.online_wait = None;
+                }
+                self.pending_ai = None;
+                self.remote_aim_power = 0.0;
+                self.online_aim.reset();
+                if !matches!(self.gesture, Gesture::Idle) || self.keyboard_aim_visible {
+                    self.cancel_aim();
+                }
+            }
+            Err(e) => {
+                self.online_rejected += 1;
+                platform::log(&format!("korona-online: snapshot rejected ({e})"));
+            }
+        }
+    }
+
+    fn execute_remote_shot(
+        &mut self,
+        seat: rules::Seat,
+        molo_x: f32,
+        angle_deg: f32,
+        power01: f32,
+    ) {
+        if !(self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus)
+            || !self.online.accepts_remote(seat, self.state.active_seat)
+        {
+            self.online_rejected += 1;
+            return;
+        }
+        let Some((x, a, p)) = online::sanitize_shot(molo_x, angle_deg, power01) else {
+            self.online_rejected += 1;
+            return;
+        };
+        self.cancel_aim();
+        self.state.place_molo_norm(x);
+        if self.state.execute_shot_polar(a, p).is_ok() {
+            self.audio.play_cue_strike(p);
+            self.strike_flash_t = 0.11;
+            self.remote_aim_power = 0.0;
+            self.online_wait = Some(SnapWait {
+                shot_count: self.state.shot_count,
+                settled_for: 0.0,
+            });
+        } else {
+            self.online_rejected += 1;
+        }
+    }
+
+    /// Per-frame outbound traffic: settled snapshot after own shots, and throttled aim previews.
+    fn emit_online_frame(&mut self, preview_power: f32) {
+        if !self.online.enabled {
+            return;
+        }
+        let settled = self.state.phase != MatchPhase::Moving && !self.state.is_post_shot_busy();
+        if self.online_emit_settle && settled {
+            self.online_emit_settle = false;
+            let snap = online::encode_snapshot(&self.state);
+            if snap.len() < online::MAX_SNAPSHOT_BYTES {
+                platform::online_emit(online::EMIT_SETTLED, 0.0, 0.0, 0.0, &snap);
+            }
+        }
+        let aiming_phase =
+            self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus;
+        if settled
+            && aiming_phase
+            && self.online_wait.is_none()
+            && self.online_inbox.is_empty()
+            && self.online.is_authority_for(self.state.active_seat)
+        {
+            let x = self.state.molo_norm_x;
+            let a = self.state.aim_angle_deg;
+            if self.online_aim.should_send(get_time(), x, a, preview_power) {
+                platform::online_emit(online::EMIT_AIM, x, a, preview_power, "");
+            }
+        }
+    }
+
+    fn online_wait_text(&self) -> Option<String> {
+        if !self.online.enabled || !self.match_started || self.overlay != Overlay::None {
+            return None;
+        }
+        let aiming_phase =
+            self.state.phase == MatchPhase::Aim || self.state.phase == MatchPhase::Teikkaus;
+        if !aiming_phase || self.state.is_post_shot_busy() {
+            return None;
+        }
+        if self.online_wait.is_some() || !self.online_inbox.is_empty() {
+            return Some("Syncing shot…".to_owned());
+        }
+        let active = self.state.active_seat;
+        if self.online.is_authority_for(active) {
+            return None;
+        }
+        Some(format!("Waiting for {}…", self.online.seat_name(active)))
+    }
+
+    fn online_board_hash(&self) -> u32 {
+        let snap = online::encode_snapshot(&self.state);
+        let mut h: u32 = 0x811C_9DC5;
+        for b in snap.bytes() {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x0100_0193);
+        }
+        h
+    }
+
     fn publish_debug_state(&mut self, dark_mode: bool, status_strip_text: &str) {
         let screen = match self.overlay {
             Overlay::Setup => "setup",
@@ -1230,6 +1719,7 @@ impl App {
         let debug_power = match &self.gesture {
             Gesture::AimStick { power, .. } => *power,
             _ if self.keyboard_aim_visible || self.pending_ai.is_some() => self.state.aim_power,
+            _ if self.online.enabled && self.remote_aim_power > 0.0 => self.remote_aim_power,
             _ => 0.0,
         };
 
@@ -1382,6 +1872,28 @@ impl App {
         ));
         s.push_str(",\"status\":");
         push_json_str(&mut s, status_strip_text);
+        if self.online.enabled {
+            let active = self.state.active_seat;
+            s.push_str(&format!(
+                ",\"online\":{{\"enabled\":true,\"localSeat\":{},\"isHost\":{},\"authority\":{},\"localTurn\":{},\"waiting\":{},\"inbox\":{},\"syncs\":{},\"drift\":{},\"rejected\":{},\"aiSeats\":[{},{},{},{}],\"boardHash\":{}}}",
+                self.online.local_seat as usize,
+                self.online.is_host,
+                self.online.is_authority_for(active),
+                self.can_human_shoot(),
+                self.online_wait.is_some(),
+                self.online_inbox.len(),
+                self.online_syncs,
+                self.online_drift,
+                self.online_rejected,
+                self.online.seat_is_ai[0],
+                self.online.seat_is_ai[1],
+                self.online.seat_is_ai[2],
+                self.online.seat_is_ai[3],
+                self.online_board_hash()
+            ));
+        } else {
+            s.push_str(",\"online\":null");
+        }
         s.push('}');
 
         if self.debug_enabled || s != self.last_published_state {
@@ -1573,6 +2085,8 @@ async fn main() {
                 app.persist_current_prefs();
             }
         }
+        app.process_online_cmds();
+        app.pump_online_inbox(dt);
         for (code, arg) in platform::take_actions() {
             if let Some(act) = UiAction::from_code(code, arg) {
                 app.apply_action(act, reduced_motion);
@@ -1595,6 +2109,12 @@ async fn main() {
         app.renderer.tick(dt);
         app.audio.tick(dt, step_audio);
         app.sync_turn_coach_state();
+        let preview_power = match &app.gesture {
+            Gesture::AimStick { power, .. } => *power,
+            _ if app.keyboard_aim_visible || app.pending_ai.is_some() => app.state.aim_power,
+            _ => 0.0,
+        };
+        app.emit_online_frame(preview_power);
 
         if app.strike_flash_t > 0.0 {
             app.strike_flash_t = (app.strike_flash_t - dt).max(0.0);
@@ -1626,8 +2146,17 @@ async fn main() {
             && (app.state.phase == MatchPhase::Aim || app.state.phase == MatchPhase::Teikkaus);
         let human_aiming =
             in_play_aim && app.can_human_shoot() && (pointer_aiming || app.keyboard_aim_visible);
-        let show_stick = in_play_aim && (app.can_human_shoot() || app.pending_ai.is_some());
-        let show_aim = in_play_aim && (human_aiming || app.pending_ai.is_some());
+        let remote_turn = app.online.enabled
+            && app.match_started
+            && app.online_wait.is_none()
+            && app.online_inbox.is_empty()
+            && !app.online.is_authority_for(app.state.active_seat);
+        let show_stick =
+            in_play_aim && (app.can_human_shoot() || app.pending_ai.is_some() || remote_turn);
+        let show_aim = in_play_aim
+            && (human_aiming
+                || app.pending_ai.is_some()
+                || (remote_turn && app.remote_aim_power > 0.02));
         let aim_clamped = (pointer_aiming && stick_clamped)
             || (app.keyboard_aim_visible && app.keyboard_aim_clamped);
         let eff_power = stick_power.unwrap_or(app.state.aim_power);
@@ -1680,8 +2209,10 @@ async fn main() {
             None
         };
         let coach_hint = app.active_coach_hint();
-        let (status_strip_text, status_strip_warn) =
+        let (local_status_text, status_strip_warn) =
             app.status_strip_info(human_aiming, aim_clamped, over_cancel);
+        let online_status = app.online_wait_text();
+        let status_strip_text: &str = online_status.as_deref().unwrap_or(local_status_text);
 
         let ui_ctx = UiContext {
             state: &app.state,
@@ -1699,6 +2230,11 @@ async fn main() {
             coach_hint,
             status_strip_text,
             status_strip_warn,
+            seat_names: if app.online.enabled {
+                Some(&app.online.names)
+            } else {
+                None
+            },
             hover_pos,
             focused_action: platform::focused(),
         };

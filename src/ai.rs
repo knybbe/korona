@@ -231,7 +231,7 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
                                     angle_deg: ang,
                                     power01: pow,
                                 },
-                                });
+                            });
                         }
 
                         if let Some((ang, pow, q)) = eval_far_side_bank(
@@ -253,7 +253,7 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
                                     angle_deg: ang,
                                     power01: pow,
                                 },
-                                });
+                            });
                         }
 
                         if d_local.y > -BASELINE_OFFSET + 0.015 {
@@ -276,7 +276,7 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
                                         angle_deg: ang,
                                         power01: pow,
                                     },
-                                        });
+                                });
                             }
                         }
                     }
@@ -326,7 +326,7 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
     }
 
     // Pick best overall analytical candidate first.
-    let best_bank = if best_direct.map_or(true, |d| d.score < 70.0) {
+    let best_bank = if best_direct.is_none_or(|d| d.score < 70.0) {
         pick_best_verified_bank(state, shooter_side, &mut bank_candidates, 6)
     } else {
         None
@@ -366,7 +366,7 @@ fn choose_play_shot(state: &MatchState, rng: &mut Rng) -> AiPlan {
 }
 
 fn update_best(slot: &mut Option<ScoredCandidate>, cand: ScoredCandidate) {
-    if slot.map_or(true, |cur| cand.score > cur.score) {
+    if slot.is_none_or(|cur| cand.score > cur.score) {
         *slot = Some(cand);
     }
 }
@@ -858,7 +858,7 @@ fn simulate_plan_score(state: &MatchState, shooter_side: u8, plan: AiPlan) -> (f
 fn pick_best_verified_bank(
     state: &MatchState,
     shooter_side: u8,
-    candidates: &mut Vec<ScoredCandidate>,
+    candidates: &mut [ScoredCandidate],
     max_sims: usize,
 ) -> Option<ScoredCandidate> {
     if candidates.is_empty() {
@@ -936,8 +936,12 @@ fn find_simulated_recovery_shot(state: &MatchState, shooter_side: u8, rng: &mut 
             let norm_x = (lx / BASELINE_HALF_SPAN).clamp(-1.0, 1.0);
 
             // 1) Far-rail bank probe (even if geometric path had blockers — caroms/clearances).
-            let rail_x = ((lx * d2 + t_local.x * e * d1) / (d2 + e * d1)).clamp(-safe_span, safe_span);
-            let ang = (rail_x - lx).atan2(d1).to_degrees().clamp(-MAX_AIM_ANGLE_DEG, MAX_AIM_ANGLE_DEG);
+            let rail_x =
+                ((lx * d2 + t_local.x * e * d1) / (d2 + e * d1)).clamp(-safe_span, safe_span);
+            let ang = (rail_x - lx)
+                .atan2(d1)
+                .to_degrees()
+                .clamp(-MAX_AIM_ANGLE_DEG, MAX_AIM_ANGLE_DEG);
             probes.push(AiPlan {
                 norm_x,
                 angle_deg: ang,
@@ -985,7 +989,7 @@ fn find_simulated_recovery_shot(state: &MatchState, shooter_side: u8, rng: &mut 
     for plan in probes.into_iter().take(14) {
         let (sc, hit_own) = simulate_plan_score(state, shooter_side, plan);
         let adj = sc + if hit_own { 25.0 } else { 0.0 } + rng.range_f32(-1.5, 1.5);
-        if best_plan.map_or(true, |(cur, _)| adj > cur) {
+        if best_plan.is_none_or(|(cur, _)| adj > cur) {
             best_plan = Some((adj, plan));
         }
     }
@@ -1092,7 +1096,10 @@ mod tests {
         assert_eq!(AiDifficulty::Easy.shot_jitter(), (4.2, 0.13));
         assert_eq!(AiDifficulty::Easy.teikkaus_jitter(), (3.0, 0.14));
         assert_eq!(
-            (AiDifficulty::Easy.candidates(), AiDifficulty::Easy.bank_noise()),
+            (
+                AiDifficulty::Easy.candidates(),
+                AiDifficulty::Easy.bank_noise()
+            ),
             (5, 14.0)
         );
         assert_eq!(AiDifficulty::Casual.shot_jitter(), (1.5, 0.055));
@@ -1117,8 +1124,10 @@ mod tests {
 
     #[test]
     fn ai_executes_valid_teikkaus_bank_shot() {
-        let mut cfg = MatchConfig::default();
-        cfg.ai_difficulty = AiDifficulty::Expert;
+        let cfg = MatchConfig {
+            ai_difficulty: AiDifficulty::Expert,
+            ..MatchConfig::default()
+        };
         let mut m = MatchState::new(cfg);
         let mut rng = Rng::new(42);
 
@@ -1144,9 +1153,11 @@ mod tests {
         preset: PhysicsPreset,
         pieces: &[(bool, Vec2)],
     ) -> MatchState {
-        let mut cfg = MatchConfig::default();
-        cfg.ai_difficulty = diff;
-        cfg.physics_preset = preset;
+        let cfg = MatchConfig {
+            ai_difficulty: diff,
+            physics_preset: preset,
+            ..MatchConfig::default()
+        };
         let mut m = MatchState::new(cfg);
         m.skip_teikkaus();
         m.active_seat = seat;
@@ -1234,7 +1245,12 @@ mod tests {
         let mut hit_back = false;
         let mut rng = Rng::new(901);
         for _ in 0..6 {
-            let mut m = setup_board(Seat::North, AiDifficulty::Easy, PhysicsPreset::Realistic, &pieces);
+            let mut m = setup_board(
+                Seat::North,
+                AiDifficulty::Easy,
+                PhysicsPreset::Realistic,
+                &pieces,
+            );
             let plan = choose_shot(&m, &mut rng);
             m.place_molo_norm(plan.norm_x);
             m.execute_shot_polar(plan.angle_deg, plan.power01).unwrap();
@@ -1246,7 +1262,10 @@ mod tests {
                 break;
             }
         }
-        assert!(hit_back, "Easy AI must be able to bank at own-side piece on mixed board");
+        assert!(
+            hit_back,
+            "Easy AI must be able to bank at own-side piece on mixed board"
+        );
     }
 
     #[test]
@@ -1261,10 +1280,12 @@ mod tests {
 
             for &preset in &[PhysicsPreset::Realistic, PhysicsPreset::Forgiving] {
                 for seed in 1u64..=4 {
-                    let mut cfg = MatchConfig::default();
-                    cfg.seat_human = [false, false, false, false];
-                    cfg.ai_difficulty = diff;
-                    cfg.physics_preset = preset;
+                    let cfg = MatchConfig {
+                        seat_human: [false, false, false, false],
+                        ai_difficulty: diff,
+                        physics_preset: preset,
+                        ..MatchConfig::default()
+                    };
                     let mut m = MatchState::new(cfg);
                     m.skip_teikkaus();
                     let mut rng = Rng::new(seed * 997 + 13);
@@ -1295,9 +1316,10 @@ mod tests {
                         let _ = m.execute_shot_polar(plan.angle_deg, plan.power01);
                         m.settle_immediately();
 
-                        let hit_any_own = m.world.report.hit_disc_ids.iter().any(|id| {
-                            m.world.discs.iter().any(|d| d.id == *id && d.side == side)
-                        });
+                        let hit_any_own =
+                            m.world.report.hit_disc_ids.iter().any(|id| {
+                                m.world.discs.iter().any(|d| d.id == *id && d.side == side)
+                            });
                         if had_pimea
                             .iter()
                             .any(|id| m.world.report.disc_was_moved_or_hit(*id, &m.world.discs))

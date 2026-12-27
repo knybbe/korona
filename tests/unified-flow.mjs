@@ -115,7 +115,7 @@ async function checkDialogLayout(page, vp, label, errors) {
     errors.push(`${label}: Turn Camera check failed: ${JSON.stringify(camCheck)}`);
   }
 
-  // Verify tab bar fits without horizontal overflow (all 5 tabs visible)
+  // Verify tab bar fits without horizontal overflow (all 6 tabs visible; v0.2.0 adds Online)
   const tabCheck = await page.evaluate(() => {
     const tl = document.querySelector("dialog.ngl-settings-dialog .ngl-tablist");
     const tabs = Array.from(tl.querySelectorAll('button[role="tab"]')).map((b) => ({
@@ -128,7 +128,7 @@ async function checkDialogLayout(page, vp, label, errors) {
       tabs,
     };
   });
-  if (tabCheck.count !== 5) errors.push(`${label}: expected 5 tabs, got ${tabCheck.count}`);
+  if (tabCheck.count !== 6) errors.push(`${label}: expected 6 tabs, got ${tabCheck.count}`);
   if (tabCheck.overflowX > 2 || tabCheck.tabs.some((t) => t.clipped)) {
     errors.push(`${label}: tablist overflow/clip: ${JSON.stringify(tabCheck)}`);
   }
@@ -219,7 +219,8 @@ async function checkDialogLayout(page, vp, label, errors) {
         await page.goto(url, { waitUntil: "domcontentloaded" });
         await waitReady(page);
         const badge = (await page.locator(".badge").textContent().catch(() => "")) || "";
-        if (!badge.includes("v0.1.18")) errors.push(`${label}: bad badge ${badge}`);
+        if (!badge.includes("v0.2.0")) errors.push(`${label}: bad badge ${badge}`);
+        if (/Preview|__VERSION__/.test(badge)) errors.push(`${label}: badge must not contain Preview/__VERSION__: ${badge}`);
 
         // Initial Start / Settings screen check (Game tab open automatically, No Flip visible in default 2P vs AI!)
         await checkDialogLayout(page, vp, label, errors);

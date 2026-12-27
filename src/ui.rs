@@ -156,6 +156,7 @@ struct Palette {
     text: Color,
     muted: Color,
     amber: Color,
+    #[allow(dead_code)]
     good: Color,
     focus: Color,
 }
@@ -253,6 +254,8 @@ pub struct UiContext<'a> {
     pub coach_hint: Option<(CoachStep, &'a str)>,
     pub status_strip_text: &'a str,
     pub status_strip_warn: bool,
+    /// Online match player names per game seat (`None` offline).
+    pub seat_names: Option<&'a [String; 4]>,
     pub hover_pos: Option<Vec2>,
     pub focused_action: Option<(i32, i32)>,
 }
@@ -424,12 +427,12 @@ impl UiSystem {
             let north_w = if compact_landscape {
                 side_w.min((bx0 - pad - 6.0).max(150.0))
             } else {
-                (bx0 - pad - 6.0).max(160.0).min(460.0)
+                (bx0 - pad - 6.0).clamp(160.0, 460.0)
             };
             let south_w = if compact_landscape {
                 side_w
             } else {
-                (sw - pad * 2.0).max(160.0).min(460.0)
+                (sw - pad * 2.0).clamp(160.0, 460.0)
             };
             // North stats pill at top (rotated 180 deg so North reads it right-side up across the tablet).
             let north_pill = Rect::new(pad, pad, north_w, h);
@@ -455,7 +458,7 @@ impl UiSystem {
         }
 
         // Left active turn & remaining counts pill (compact width, zero overlap with right buttons).
-        let avail_w = (bx0 - pad - 6.0).max(160.0).min(460.0);
+        let avail_w = (bx0 - pad - 6.0).clamp(160.0, 460.0);
         let pill = Rect::new(pad, pad, avail_w, h);
         draw_rounded_box(pill, 12.0, pal.hud_bg, Some(pal.card_border));
         let active_side = state.active_side();
@@ -469,7 +472,17 @@ impl UiSystem {
         // Top line inside pill: Seat name + coloured piece counts.
         let text_x = pill.x + 33.0;
         let max_text_w = (pill.w - 40.0).max(80.0);
-        let seat_tag = if state.is_active_human() {
+        let online_name = ctx
+            .seat_names
+            .map(|n| n[state.active_seat as usize].as_str())
+            .filter(|n| !n.is_empty());
+        let seat_tag = if let Some(n) = online_name {
+            if avail_w < 235.0 && n.chars().count() > 10 {
+                n.chars().take(9).collect::<String>() + "…"
+            } else {
+                n.to_owned()
+            }
+        } else if state.is_active_human() {
             state.active_seat.name().to_owned()
         } else if avail_w < 235.0 {
             format!("{} AI", state.active_seat.short())
@@ -936,6 +949,7 @@ impl UiSystem {
         }
     }
 
+    #[allow(dead_code)]
     fn draw_result_banner(&mut self, ctx: &UiContext<'_>, pal: &Palette) {
         let Some((text, tone, rem_s)) = ctx.state.active_banner() else {
             return;
@@ -1129,7 +1143,7 @@ impl UiSystem {
             self.draw_clamped_text("KORONA", cx + 16.0, cy + 28.0, 22.0, 140.0, pal.text);
             let pill_r = Rect::new(cx + 118.0, cy + 12.0, 62.0, 20.0);
             draw_rounded_box(pill_r, 10.0, pal.primary, None);
-            self.draw_centered_text("PREVIEW", pill_r, 10.5, pal.primary_fg);
+            self.draw_centered_text(concat!("v", env!("CARGO_PKG_VERSION")), pill_r, 10.5, pal.primary_fg);
             self.draw_right_text(
                 "Finnish wooden disc game",
                 cx + card_w - 16.0,
@@ -1202,11 +1216,11 @@ impl UiSystem {
                 None,
             );
 
-            // Title + Preview badge + Subtitle:
+            // Title + version badge + Subtitle:
             self.draw_clamped_text("KORONA", cx + 16.0, cy + 42.0, 25.0, 180.0, pal.text);
             let pill_r = Rect::new(cx + 134.0, cy + 24.0, 64.0, 21.0);
             draw_rounded_box(pill_r, 10.5, pal.primary, None);
-            self.draw_centered_text("PREVIEW", pill_r, 10.5, pal.primary_fg);
+            self.draw_centered_text(concat!("v", env!("CARGO_PKG_VERSION")), pill_r, 10.5, pal.primary_fg);
             self.draw_clamped_text(
                 "Finnish wooden disc game",
                 cx + 16.0,
@@ -1569,7 +1583,7 @@ impl UiSystem {
         draw_rectangle(0.0, 0.0, sw, sh, pal.backdrop);
 
         let card_w = (sw - 20.0).min(510.0);
-        let card_h = (sh - 20.0).min(580.0).max(260.0);
+        let card_h = (sh - 20.0).clamp(260.0, 580.0);
         let cx = (sw - card_w) * 0.5;
         let cy = (sh - card_h) * 0.5;
         let card = Rect::new(cx, cy, card_w, card_h);

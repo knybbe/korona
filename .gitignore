@@ -3,3 +3,5 @@
 /shots-*
 *.log
 .DS_Store
+worker/.wrangler/
+.claude-brief-*.md

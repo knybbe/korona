@@ -1,4 +1,4 @@
-# Korona — Game Specification (v0.1.0 Preview)
+# Korona — Game Specification (v0.2.0)
 
 ## 1. Concept & Aesthetic
 **Korona** is a browser adaptation of the classic Finnish wooden disc table game (also called Corona or Koroona), built in Rust + WebAssembly (macroquad 0.4.16) for Newborg Game Labs.
@@ -15,8 +15,8 @@
 - **Brand rule**: Do NOT use or copy the "Jukka" brand name or logo anywhere.
 
 ### Page Chrome & Licensing
-- **Yearly Labs theme** in `web/index.html` (matching Saaristo's CSS custom properties, light/dark `prefers-color-scheme`, safe-area insets, loading card with `Preview` pill and `v__VERSION__ · __SHA__` badge).
-- **Proprietary license** (`LICENSE`), labelled **Preview**.
+- **Yearly Labs theme** in `web/index.html` (matching Saaristo's CSS custom properties, light/dark `prefers-color-scheme`, safe-area insets, loading card with `v__VERSION__` pill and `v__VERSION__ · __SHA__` badge).
+- **Proprietary license** (`LICENSE`), unlabelled (no Preview tag).
 - **WASM budget**: `korona.wasm` gzipped <= 266,240 bytes (260 KiB).
 
 ---
@@ -157,7 +157,7 @@ Fixed timestep simulation (`DT = 1.0 / 240.0` s, sub-stepped up to 8 steps per f
 ### Screens & Overlays
 1. **Setup / Title Screen** (shown on launch, or via "New" button):
    - Compact, retro-1970s Finnish birch-and-vermilion card floating over the live 3D board!
-   - Title: **KORONA** with `Preview` badge and subtitle *"Finnish wooden disc game"*.
+   - Title: **KORONA** with `v0.2.0` version badge and subtitle *"Finnish wooden disc game"*.
    - Segmented selectors (all >= 44 px tall, zero clipping on 360 px width):
      - **Mode**: `2P` | `4P Partners` | `4P FFA`
      - **Seats** (compact pills toggling `Human` / `AI` per seat, e.g. `S: You`, `N: AI`)
@@ -266,3 +266,36 @@ Mirror Saaristo's clean JS↔WASM bridge in `src/platform.rs` and `web/index.htm
   - Shaded warm solid-birch wooden catch box interiors with thin plywood cut edge and directional top-left inner shadow.
   - Rail collisions bounce cleanly off all four continuous inner rails across their full span.
 - Version `0.1.18`. Player level trims only human aim guides; AI previews keep the full line.
+
+## v0.2.0 Addendum — Online Multiplayer
+- **Version `0.2.0`.** Local offline play is unchanged and never needs an account. Signed-in users make zero network requests until they open the Online tab.
+- **Sign-in**: the same email + access code as City Bake. `korona-edge` validates them server-side against `CITY_BAKE_UNLOCK_URL` and returns a 7-day HMAC-SHA256 token whose payload is only `{ sub: label, iat, exp }`. Emails are never put in tokens and City Bake's `bundleKey` is never forwarded. The client stores only `{ token, label, expiresAt }` in `localStorage['korona:online:auth']` and never the access code. Failed logins are limited to 10 per IP hash per 15 minutes.
+- **Worker** (`worker/`, `korona-edge`, zero npm deps):
+  - Endpoints: `GET /health`, `POST /auth/login`, `GET /auth/me`, `POST|GET /rooms` (Bearer), and `GET /ws?room=CODE&token=…&pid=…`.
+  - Durable Objects: `KoronaRoom` (hibernatable WebSockets plus persisted room state), `AuthLimiter` (in-memory), and `RoomDirectory` (public open rooms).
+  - Room codes are 4 characters drawn from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`.
+  - Seats are `{ index, kind: human|ai|empty, name, connected, playerId }`. A player reclaims their seat by `playerId`, or by name for a disconnected seat once a match is running.
+  - Host-only actions: `start_match` (fills empty seats with AI), `takeover_ai` and `rematch`. Leaving the lobby frees the seat or hands host to another player. During a match, a dropped player's seat stays reserved.
+  - `DEV_BYPASS_AUTH=true` is only ever passed with `--var` to local `wrangler dev`. With it, any `x@y` email plus any non-empty code except `wrong` signs in, and the label is taken from the part before the `@`.
+- **Wire protocol** (very low bandwidth):
+  - Every client runs the full 240 Hz simulation locally. A shot sends only `{ t:"shot", x:molo_norm_x, a:aim_deg, p:power01 }`.
+  - The shooter (or the host for AI seats) re-places the molo with `place_molo_norm(x)` before firing, so every client repeats the identical computation.
+  - When the shot settles, the same authority sends a `settled` snapshot (`K1;…`, about 1 KB, under 16 KB). Floats are sent as exact f32 bit patterns in hex and cover the full rules state: discs, molo, debt, mummos, turns, uusinta, teikkaus queue and results, counters, winner, and result text.
+  - Receivers apply the snapshot only after their own simulation of that shot settles. They lock their own input until the snapshot arrives, with timeouts of 5 s after settling and 15 s while pieces are moving. Stale snapshots are ignored.
+  - The debug state exposes `online.drift`, which is 0 when the local simulation matched the snapshot bit for bit.
+  - Live aim previews are sent at most 5 Hz (every 200 ms), only when `|dx| > 0.005 || |dDeg| > 0.5 || |dPower| > 0.02`, and nothing is sent while idle. The server drops more than one aim per 150 ms.
+- **WASM bridge** (no serde): exports `korona_online_start`, `_set_names`, `_remote_aim`, `_remote_shot`, `_apply_snapshot`, `_set_ai_mask`, `_stop`, plus `korona_alloc` and `korona_dealloc`. The single import is `korona_online_emit(kind, a, b, c, ptr, len)`, where kind 1 = aim, 2 = shot and 3 = settled.
+  - Room seats map to game seats as 2P `0→S, 1→N` and 4P `i→S,W,N,E`.
+  - Online matches skip Teikkaus (South breaks). The camera is locked to the local seat (Rotate and Tabletop are ignored), while Board View, Player Level, Theme and Audio stay local.
+  - Only the host runs AI seats.
+  - The status strip shows `Waiting for <Name>…` on remote turns, and the HUD pill shows player names.
+- **UI**: a new **Online** tab sits next to Game, making 6 tabs that fit at 360 px. Its states are Signed out, Room picker (Create 2P / 4P Partners / 4P FFA with physics and AI level, Join by code, Open Rooms with Refresh) and Room lobby.
+  - The lobby has the room code, Copy Invite Link (`?room=CODE`), seat table (online dots, Host / You / Offline tags, AI-fill labels), Start Match / Waiting for host, Let AI Take Over, Rematch and Leave Room.
+  - Invite links open the Online tab directly and join automatically, either straight away or right after sign-in.
+  - All online controls are at least 44 px tall.
+  - A compact `CODE · N online` pill appears over the HUD only while in a room.
+  - The worker URL defaults to `https://korona-edge.knybbe.workers.dev` and can be overridden with `?worker=URL` or `window.__KORONA_WORKER_URL`.
+- **Tests**:
+  - `tests/multiplayer-online.mjs` uses two Playwright contexts against `wrangler dev` with `DEV_BYPASS_AUTH=true`.
+  - It covers auth, the invite flow, a 2P match with bit-identical sync both ways, reconnect, 4P with 2 AI seats, and a viewport/theme sweep. Screenshots go to `qa-screenshots-v020/`.
+  - Rust unit tests in `src/online.rs` cover snapshot round-trip fidelity and rejection of corrupt snapshots, seat ownership, remote shot clamping, the aim throttle, and perspective.

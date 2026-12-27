@@ -786,6 +786,7 @@ pub enum PendingTransition {
 #[derive(Clone, Debug)]
 pub enum PostShotState {
     Pause {
+        #[allow(dead_code)]
         timer: f32,
     },
     Banner {
@@ -817,7 +818,7 @@ pub struct MatchState {
 
     pub debt: [u8; 4],
     pub mummos: Vec<MummoObligation>,
-    pre_shot_opp_pimea: Vec<(usize, bool)>,
+    pub(crate) pre_shot_opp_pimea: Vec<(usize, bool)>,
 
     pub starting_side: u8,
     pub active_sides: Vec<u8>,
@@ -830,9 +831,9 @@ pub struct MatchState {
     pub teikkaus_queue: Vec<(u8, Seat)>,
     pub teikkaus_results: Vec<TeikkausEntry>,
     pub is_molo_uusinta: bool,
-    teikkaus_was_moving: bool,
-    pre_teikkaus_discs: Vec<Disc>,
-    teikkaus_touched_pieces: bool,
+    pub(crate) teikkaus_was_moving: bool,
+    pub(crate) pre_teikkaus_discs: Vec<Disc>,
+    pub(crate) teikkaus_touched_pieces: bool,
 
     pub post_shot: Option<PostShotState>,
     /// Latest shot result / event text shown in row 1 of the static banner.
@@ -845,7 +846,7 @@ pub struct MatchState {
     pub fouls_by_side: [u32; 4],
     pub pocketed_total_by_side: [u32; 4],
     pub winner_side: Option<u8>,
-    next_disc_id: usize,
+    pub(crate) next_disc_id: usize,
 }
 
 impl MatchState {
@@ -2256,8 +2257,10 @@ mod tests {
     use crate::physics::POCKETS;
 
     fn new_2p_play() -> MatchState {
-        let mut cfg = MatchConfig::default();
-        cfg.seat_human = [true, true, true, true];
+        let cfg = MatchConfig {
+            seat_human: [true, true, true, true],
+            ..MatchConfig::default()
+        };
         let mut m = MatchState::new(cfg);
         m.skip_teikkaus();
         m
@@ -2672,8 +2675,10 @@ mod tests {
 
     #[test]
     fn teikkaus_disqualifies_piece_hit_and_closest_valid_starts() {
-        let mut cfg = MatchConfig::default();
-        cfg.seat_human = [true, false, true, false];
+        let cfg = MatchConfig {
+            seat_human: [true, false, true, false],
+            ..MatchConfig::default()
+        };
         let mut m = MatchState::new(cfg);
         assert_eq!(m.phase, MatchPhase::Teikkaus);
         assert_eq!(m.active_seat, Seat::South);
@@ -2768,9 +2773,11 @@ mod tests {
     #[test]
     fn camera_fixed_when_humans_one_side() {
         // 1. 2P vs AI (South human, North AI): camera stays fixed on South across AI turns.
-        let mut cfg = MatchConfig::default();
-        cfg.seat_human = [true, false, false, false];
-        cfg.rotate_to_shooter = true;
+        let cfg = MatchConfig {
+            seat_human: [true, false, false, false],
+            rotate_to_shooter: true,
+            ..MatchConfig::default()
+        };
         assert!(!cfg.humans_on_multiple_sides());
 
         let mut m = MatchState::new(cfg);
@@ -3031,8 +3038,11 @@ mod tests {
 
     #[test]
     fn teikkaus_restores_disturbed_and_pocketed_pieces_to_pre_shot_positions() {
-        let mut cfg = MatchConfig::default(); // South human vs North AI
-        cfg.seat_human = [true, false, false, false];
+        let cfg = MatchConfig {
+            // South human vs North AI
+            seat_human: [true, false, false, false],
+            ..MatchConfig::default()
+        };
         let mut m = MatchState::new(cfg);
         assert_eq!(m.phase, MatchPhase::Teikkaus);
 
@@ -3132,8 +3142,10 @@ mod tests {
 
     #[test]
     fn shot_result_goes_to_static_banner_without_blocking_next_turn() {
-        let mut cfg = MatchConfig::default();
-        cfg.seat_human = [true, false, false, false];
+        let cfg = MatchConfig {
+            seat_human: [true, false, false, false],
+            ..MatchConfig::default()
+        };
         let mut m = MatchState::new(cfg);
         m.skip_teikkaus();
         m.place_molo_norm(-0.85);

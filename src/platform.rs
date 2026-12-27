@@ -13,6 +13,40 @@ pub enum DebugCmd {
     ResetTips,
 }
 
+/// Online multiplayer commands queued by the JS bridge (`web/korona-online.js`).
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub enum OnlineCmd {
+    Start {
+        local_room_seat: usize,
+        mode: i32,
+        physics: i32,
+        ai_level: i32,
+        is_host: bool,
+        ai_mask: u32,
+        seed: u32,
+    },
+    SetNames(String),
+    RemoteAim {
+        room_seat: usize,
+        molo_x: f32,
+        angle_deg: f32,
+        power01: f32,
+    },
+    RemoteShot {
+        room_seat: usize,
+        molo_x: f32,
+        angle_deg: f32,
+        power01: f32,
+    },
+    ApplySnapshot(String),
+    SetAiMask {
+        ai_mask: u32,
+        is_host: bool,
+    },
+    Stop,
+}
+
 pub const INPUT_AIM_LEFT: u32 = 1 << 0;
 pub const INPUT_AIM_RIGHT: u32 = 1 << 1;
 pub const INPUT_POWER_UP: u32 = 1 << 2;
@@ -21,12 +55,13 @@ pub const INPUT_FINE_AIM: u32 = 1 << 4;
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    use super::DebugCmd;
+    use super::{DebugCmd, OnlineCmd};
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
     use std::sync::Mutex;
 
     static PENDING_ACTIONS: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
     static PENDING_DEBUG: Mutex<Vec<DebugCmd>> = Mutex::new(Vec::new());
+    static PENDING_ONLINE: Mutex<Vec<OnlineCmd>> = Mutex::new(Vec::new());
     static PENDING_AUDIO: Mutex<Option<(bool, f32)>> = Mutex::new(None);
     static PENDING_THEME: Mutex<Option<i32>> = Mutex::new(None);
     static FOCUS: Mutex<(i32, i32)> = Mutex::new((0, 0));
@@ -103,6 +138,128 @@ mod imp {
         }
     }
 
+    fn push_online(cmd: OnlineCmd) {
+        if let Ok(mut q) = PENDING_ONLINE.lock() {
+            if q.len() < 512 {
+                q.push(cmd);
+            }
+        }
+    }
+
+    const MAX_JS_BUF: u32 = 65_536;
+
+    /// Read (and free) a UTF-8 buffer allocated with `korona_alloc`.
+    fn take_js_string(ptr: *mut u8, len: u32) -> String {
+        if ptr.is_null() || len == 0 || len > MAX_JS_BUF {
+            return String::new();
+        }
+        let slice = std::ptr::slice_from_raw_parts_mut(ptr, len as usize);
+        let bytes: Box<[u8]> = unsafe { Box::from_raw(slice) };
+        String::from_utf8(bytes.into_vec()).unwrap_or_default()
+    }
+
+    /// Allocate `len` bytes for JS to write UTF-8 into (null when out of range).
+    #[no_mangle]
+    pub extern "C" fn korona_alloc(len: u32) -> *mut u8 {
+        if len == 0 || len > MAX_JS_BUF {
+            return std::ptr::null_mut();
+        }
+        let b: Box<[u8]> = vec![0u8; len as usize].into_boxed_slice();
+        Box::into_raw(b) as *mut u8
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_dealloc(ptr: *mut u8, len: u32) {
+        let _ = take_js_string(ptr, len);
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_online_start(
+        local_room_seat: i32,
+        mode: i32,
+        physics: i32,
+        ai_level: i32,
+        is_host: i32,
+        ai_mask: u32,
+        seed: u32,
+    ) {
+        push_online(OnlineCmd::Start {
+            local_room_seat: local_room_seat.clamp(0, 3) as usize,
+            mode,
+            physics,
+            ai_level,
+            is_host: is_host != 0,
+            ai_mask,
+            seed,
+        });
+    }
+
+    /// Names are newline-separated in room-seat order; the buffer is consumed (freed).
+    #[no_mangle]
+    pub extern "C" fn korona_online_set_names(ptr: *mut u8, len: u32) {
+        push_online(OnlineCmd::SetNames(take_js_string(ptr, len)));
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_online_remote_aim(
+        room_seat: i32,
+        molo_x: f32,
+        angle_deg: f32,
+        power01: f32,
+    ) {
+        push_online(OnlineCmd::RemoteAim {
+            room_seat: room_seat.clamp(0, 3) as usize,
+            molo_x,
+            angle_deg,
+            power01,
+        });
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_online_remote_shot(
+        room_seat: i32,
+        molo_x: f32,
+        angle_deg: f32,
+        power01: f32,
+    ) {
+        push_online(OnlineCmd::RemoteShot {
+            room_seat: room_seat.clamp(0, 3) as usize,
+            molo_x,
+            angle_deg,
+            power01,
+        });
+    }
+
+    /// Snapshot text buffer is consumed (freed).
+    #[no_mangle]
+    pub extern "C" fn korona_online_apply_snapshot(ptr: *mut u8, len: u32) {
+        push_online(OnlineCmd::ApplySnapshot(take_js_string(ptr, len)));
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_online_set_ai_mask(ai_mask: u32, is_host: i32) {
+        push_online(OnlineCmd::SetAiMask {
+            ai_mask,
+            is_host: is_host != 0,
+        });
+    }
+
+    #[no_mangle]
+    pub extern "C" fn korona_online_stop() {
+        push_online(OnlineCmd::Stop);
+    }
+
+    pub fn take_online_cmds() -> Vec<OnlineCmd> {
+        PENDING_ONLINE
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
+    }
+
+    pub fn online_emit(kind: u32, a: f32, b: f32, c: f32, text: &str) {
+        unsafe { korona_online_emit(kind, a, b, c, text.as_ptr(), text.len() as u32) }
+    }
+
     #[no_mangle]
     pub extern "C" fn korona_crate_version() -> u32 {
         1
@@ -163,6 +320,7 @@ mod imp {
         fn korona_reduced_motion() -> i32;
         fn korona_open_settings(tab: i32);
         fn korona_notify_muted(muted: i32);
+        fn korona_online_emit(kind: u32, a: f32, b: f32, c: f32, ptr: *const u8, len: u32);
     }
 
     #[allow(dead_code)]
@@ -262,7 +420,7 @@ mod imp {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    use super::DebugCmd;
+    use super::{DebugCmd, OnlineCmd};
     use std::path::PathBuf;
 
     fn store_path(key: &str) -> PathBuf {
@@ -316,6 +474,10 @@ mod imp {
     pub fn take_debug_cmds() -> Vec<DebugCmd> {
         Vec::new()
     }
+    pub fn take_online_cmds() -> Vec<OnlineCmd> {
+        Vec::new()
+    }
+    pub fn online_emit(_kind: u32, _a: f32, _b: f32, _c: f32, _text: &str) {}
     pub fn focused() -> Option<(i32, i32)> {
         None
     }
@@ -347,9 +509,10 @@ mod imp {
 }
 
 pub use imp::{
-    dark_mode, focused, input_bits, is_web, notify_muted, open_settings_tab, publish_state,
-    query_int, ready, reduced_motion, store_get, store_remove, store_set, sync, take_actions,
-    take_audio_update, take_debug_cmds, take_shoot_trigger, take_theme_update,
+    dark_mode, focused, input_bits, is_web, log, notify_muted, online_emit, open_settings_tab,
+    publish_state, query_int, ready, reduced_motion, store_get, store_remove, store_set, sync,
+    take_actions, take_audio_update, take_debug_cmds, take_online_cmds, take_shoot_trigger,
+    take_theme_update,
 };
 
 pub fn push_json_str(out: &mut String, s: &str) {

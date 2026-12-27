@@ -2,9 +2,9 @@
 //! via `macroquad::audio` (zero external audio assets, mute toggleable).
 
 use crate::physics::StepAudio;
+use macroquad::audio::Sound;
 #[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
 use macroquad::audio::{load_sound_from_bytes, play_sound, PlaySoundParams};
-use macroquad::audio::Sound;
 
 const SAMPLE_RATE: u32 = 22_050;
 
@@ -107,11 +107,8 @@ impl AudioSystem {
     #[allow(unused_variables)]
     fn play_ref(&self, pick: impl FnOnce(&LoadedSounds) -> &Sound, volume: f32) {
         let scaled = (volume * self.volume).clamp(0.0, 1.0);
-        if scaled <= 0.001 {
-            return;
-        }
         #[cfg(any(target_arch = "wasm32", feature = "native-audio"))]
-        if let Some(ref bank) = self.sounds {
+        if let (true, Some(bank)) = (scaled > 0.001, self.sounds.as_ref()) {
             play_sound(
                 pick(bank),
                 PlaySoundParams {
