@@ -1108,7 +1108,13 @@ export function createGameSettings(config = {}) {
     titleEl.id = uid + '-title';
     headingWrap.appendChild(titleEl);
     if (subtitle) {
-      headingWrap.appendChild(createEl('p', 'ngl-settings-subtitle', subtitle));
+      const subtitleEl = createEl('p', 'ngl-settings-subtitle', subtitle + ' · ');
+      const hubLink = createEl('a', null, 'Newborg Game Labs');
+      hubLink.href = 'https://knybbe.github.io/newborg-game-labs/';
+      hubLink.style.color = 'inherit';
+      hubLink.style.textUnderlineOffset = '2px';
+      subtitleEl.appendChild(hubLink);
+      headingWrap.appendChild(subtitleEl);
     }
 
     const closeBtn = createEl('button', 'ngl-close-btn', '×');
@@ -1197,6 +1203,8 @@ export function createGameSettings(config = {}) {
     if (dialog && !dialog.open) {
       if (typeof dialog.showModal === 'function') {
         dialog.showModal();
+        const initialClose = dialog.querySelector('.ngl-close-btn');
+        if (initialClose) initialClose.focus({ preventScroll: true });
       } else {
         dialog.setAttribute('open', '');
       }
