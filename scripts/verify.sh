@@ -10,7 +10,7 @@ cargo clippy
 if [ "${E2E:-0}" = "1" ]; then
   out="${E2E_OUT:-$(mktemp -d)}"
   fail=0
-  for t in login-paste ai-levels e2e-gate ortho-view push-cancel tabletop-mode unified-flow v0118-verify multiplayer-online settings-short-phone; do
+  for t in font-contrast login-paste ai-levels e2e-gate ortho-view push-cancel tabletop-mode unified-flow v0118-verify multiplayer-online settings-short-phone; do
     if [ "$t" = settings-short-phone ] && [ -z "${CITY_BAKE_ACCESS_CODE:-}" ]; then
       echo "SKIP $t (CITY_BAKE_ACCESS_CODE unset)"
       continue

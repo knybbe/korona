@@ -176,7 +176,7 @@ impl Palette {
                 primary_hover: Color::from_rgba(228, 70, 62, 255),
                 primary_fg: Color::from_rgba(255, 250, 240, 255),
                 text: Color::from_rgba(246, 237, 217, 255),
-                muted: Color::from_rgba(180, 168, 148, 255),
+                muted: Color::from_rgba(206, 196, 178, 255),
                 amber: Color::from_rgba(245, 165, 36, 255),
                 good: Color::from_rgba(82, 196, 126, 255),
                 focus: Color::from_rgba(86, 194, 255, 255),
@@ -194,7 +194,7 @@ impl Palette {
                 primary_hover: Color::from_rgba(174, 31, 31, 255),
                 primary_fg: Color::from_rgba(255, 249, 239, 255),
                 text: Color::from_rgba(38, 24, 14, 255),
-                muted: Color::from_rgba(108, 82, 54, 255),
+                muted: Color::from_rgba(78, 57, 35, 255),
                 amber: Color::from_rgba(194, 104, 8, 255),
                 good: Color::from_rgba(31, 118, 68, 255),
                 focus: Color::from_rgba(12, 112, 184, 255),
@@ -2086,19 +2086,24 @@ impl UiSystem {
         rotation: f32,
     ) {
         let (font_size, font_scale) = self.text_metrics(px);
-        draw_text_ex(
-            text,
-            x.round(),
-            y.round(),
-            TextParams {
-                font: Some(&self.font),
-                font_size,
-                font_scale,
-                font_scale_aspect: 1.0,
-                rotation,
-                color,
-            },
-        );
+        let params = TextParams {
+            font: Some(&self.font),
+            font_size,
+            font_scale,
+            font_scale_aspect: 1.0,
+            rotation,
+            color,
+        };
+        // The UI font has a single thin weight; extra passes one device pixel apart along the
+        // baseline embolden it, more for small text.
+        let nudge = 1.0 / macroquad::miniquad::window::dpi_scale().clamp(1.0, 3.0);
+        let passes = if px < 14.0 { 2 } else { 1 };
+        let (x, y) = (x.round(), y.round());
+        for i in (1..=passes).rev() {
+            let d = nudge * i as f32;
+            draw_text_ex(text, x + d * rotation.cos(), y + d * rotation.sin(), params.clone());
+        }
+        draw_text_ex(text, x, y, params);
     }
 
     fn draw_clamped_text(
