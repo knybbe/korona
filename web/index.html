@@ -196,6 +196,8 @@ dialog.ngl-settings-dialog .k-ol-create > :is(.k-seg-3,.k-seg-5,.k-ol-sub){grid-
 dialog.ngl-settings-dialog .k-ol-sub{font-size:12px;line-height:1.2}
 dialog.ngl-settings-dialog .k-online-slot .k-ol-join{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:5px 8px}
 dialog.ngl-settings-dialog .k-ol-join-row{gap:5px}
+dialog.ngl-settings-dialog .k-ol-input-row{gap:5px}
+dialog.ngl-settings-dialog .k-online-slot .k-ol-paste{padding:0}
 dialog.ngl-settings-dialog .k-ol-join > .k-ol-error{grid-column:1/-1}
 dialog.ngl-settings-dialog .k-ol-code-input{padding:0 8px;letter-spacing:.12em}
 dialog.ngl-settings-dialog .k-ol-list-head{gap:5px}
@@ -1001,6 +1003,15 @@ if (!hasGL) {
   try { Object.defineProperty(window, "devicePixelRatio", { get: function(){ return Math.min(realDpr, 2); } }); } catch (e) {}
 
   canvas.addEventListener("pointerdown", function(){ canvas.focus(); });
+
+  // miniquad's window-level paste/copy/cut handlers call preventDefault on every event;
+  // keep native clipboard behavior for form fields by stopping those events at document.
+  for (const type of ["paste", "copy", "cut"]) {
+    document.addEventListener(type, function(e){
+      const t = e.target;
+      if (t instanceof Element && t.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])")) e.stopPropagation();
+    });
+  }
 
   // Capture-phase key router: lets settings capture keys cleanly, blocks gameplay keys
   // while modal is open/capturing, and maps configurable bindings into Korona WASM.

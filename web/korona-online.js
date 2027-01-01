@@ -12,6 +12,9 @@ const MODE_LABEL = { "2p": "2P", "4p_partners": "4P Partners", "4p_ffa": "4P FFA
 const AI_LABELS = ["Easy", "Casual", "Normal", "Hard", "Expert"];
 const EMIT_AIM = 1, EMIT_SHOT = 2, EMIT_SETTLED = 3;
 const NO_RECONNECT_CODES = new Set([1000, 4001, 4004, 4009]);
+const PASTE_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+  '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>';
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -595,14 +598,48 @@ export function createKoronaOnline(opts) {
     return wrap;
   }
 
-  function field(labelText, input, id) {
+  function field(labelText, input, id, onPaste) {
     const wrap = el("div", "k-ol-field");
     const lab = el("label", "ngl-setting-name", labelText);
     lab.htmlFor = id;
     input.id = id;
     input.className = "k-ol-input";
-    wrap.append(lab, input);
+    if (!onPaste) {
+      wrap.append(lab, input);
+      return wrap;
+    }
+    const row = el("div", "k-ol-input-row");
+    const paste = btn("", "ngl-btn ngl-btn-secondary k-ol-paste", () => pasteInto(input, onPaste));
+    paste.setAttribute("aria-label", "Paste " + labelText.toLowerCase());
+    paste.title = "Paste";
+    paste.innerHTML = PASTE_ICON;
+    row.append(input, paste);
+    wrap.append(lab, row);
     return wrap;
+  }
+
+  function pasteInto(input, onHint) {
+    const clip = navigator.clipboard;
+    let read;
+    try {
+      read = clip && typeof clip.readText === "function" ? clip.readText() : Promise.reject(new Error("unsupported"));
+    } catch (e) {
+      read = Promise.reject(e);
+    }
+    read.then((raw) => {
+      const text = String(raw || "").trim();
+      if (!text) {
+        onHint("Clipboard is empty.");
+        return;
+      }
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      onHint("");
+    }, () => {
+      onHint(coarsePointer.matches
+        ? "Clipboard access was blocked. Long-press the field and choose Paste."
+        : "Clipboard access was blocked. Click the field and press Ctrl+V (\u2318V on Mac).");
+    });
   }
 
   function buildSignedOut(root) {
@@ -627,9 +664,16 @@ export function createKoronaOnline(opts) {
     err.id = "k-ol-signin-error";
     email.setAttribute("aria-describedby", err.id);
     code.setAttribute("aria-describedby", err.id);
+    const hint = el("p", "ngl-setting-desc k-ol-paste-hint");
+    hint.setAttribute("aria-live", "polite");
+    hint.hidden = true;
+    const setHint = (t) => {
+      hint.textContent = t;
+      hint.hidden = !t;
+    };
     const submit = btn("Sign In", "ngl-btn ngl-btn-primary k-ol-wide");
     submit.type = "submit";
-    form.append(field("Email", email, "k-ol-email"), field("Access code", code, "k-ol-code"), err, submit);
+    form.append(field("Email", email, "k-ol-email", setHint), field("Access code", code, "k-ol-code", setHint), hint, err, submit);
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       signIn(email.value, code.value);
@@ -882,6 +926,7 @@ export function createKoronaOnline(opts) {
   let slotRoot = null;
   let lastViewKey = "";
   let roomPage = 0;
+  const coarsePointer = window.matchMedia("(pointer: coarse)");
   const compactRooms = window.matchMedia("(max-width: 640px) and (max-height: 700px), (min-height: 701px)");
   window.addEventListener("resize", () => {
     if (refs && refs.view === "picker") render();

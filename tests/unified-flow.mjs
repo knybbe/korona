@@ -219,7 +219,7 @@ async function checkDialogLayout(page, vp, label, errors) {
         await page.goto(url, { waitUntil: "domcontentloaded" });
         await waitReady(page);
         const badge = (await page.locator(".badge").textContent().catch(() => "")) || "";
-        if (!badge.includes("v0.2.1")) errors.push(`${label}: bad badge ${badge}`);
+        if (!badge.includes("v0.2.2")) errors.push(`${label}: bad badge ${badge}`);
         if (/Preview|__VERSION__/.test(badge)) errors.push(`${label}: badge must not contain Preview/__VERSION__: ${badge}`);
 
         // Initial Start / Settings screen check (Game tab open automatically, No Flip visible in default 2P vs AI!)

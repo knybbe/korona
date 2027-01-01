@@ -1012,6 +1012,41 @@ html.light .ngl-settings-dialog,
   border-color: var(--ngl-accent);
 }
 
+.k-ol-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.k-ol-paste {
+  position: relative;
+  min-width: 44px;
+  padding: 0;
+}
+
+.k-ol-paste::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: max(44px, 100%);
+  transform: translateY(-50%);
+}
+
+.k-ol-paste svg {
+  flex: none;
+}
+
+.k-ol-paste-hint {
+  margin: 0;
+}
+
+.k-ol-paste-hint[hidden] {
+  display: none;
+}
+
 .k-ol-wide {
   width: 100%;
 }

@@ -299,3 +299,9 @@ Mirror Saaristo's clean JS↔WASM bridge in `src/platform.rs` and `web/index.htm
   - `tests/multiplayer-online.mjs` uses two Playwright contexts against `wrangler dev` with `DEV_BYPASS_AUTH=true`.
   - It covers auth, the invite flow, a 2P match with bit-identical sync both ways, reconnect, 4P with 2 AI seats, and a viewport/theme sweep. Screenshots go to `qa-screenshots-v020/`.
   - Rust unit tests in `src/online.rs` cover snapshot round-trip fidelity and rejection of corrupt snapshots, seat ownership, remote shot clamping, the aim throttle, and perspective.
+
+## v0.2.2 Addendum — Login Paste
+- **Version `0.2.2`.**
+- **Native paste**: miniquad's window-level `paste`/`copy`/`cut` handlers canceled every clipboard event, so long-press Paste (Android Chrome, iOS Safari) and Ctrl/⌘+V did nothing in form fields. `index.html` now stops these events at `document` when the target is an input, textarea, select or contenteditable, so the browser default runs. Canvas clipboard events and canvas touch handling are unchanged.
+- **Paste buttons**: the Email and Access code fields on the Online sign-in form each have a 44 px clipboard-icon button (`aria-label` "Paste email" / "Paste access code"). It calls `navigator.clipboard.readText()` directly in the click, trims the text, fills the field and fires `input`. It never submits. If the clipboard is denied, unsupported or empty, the field is left unchanged and a short inline hint appears (long-press and Paste on touch, Ctrl/⌘+V on desktop). iOS may show its own Paste prompt first.
+- **Tests**: `tests/login-paste.mjs` covers native paste on phone touch (Chromium, plus WebKit when installed) and desktop, checks that touch and contextmenu defaults are not canceled on the inputs, and tests the button with the clipboard granted, denied and unsupported.

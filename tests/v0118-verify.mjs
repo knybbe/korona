@@ -171,7 +171,7 @@ const MATRIX = [
 
       await page.goto(url + "?debug=1", { waitUntil: "domcontentloaded" });
       const badge = await page.locator(".badge").textContent().catch(() => "");
-      if (!badge.includes("v0.2.1")) errors.push("bad badge: " + badge);
+      if (!badge.includes("v0.2.2")) errors.push("bad badge: " + badge);
       if (/Preview|__VERSION__/.test(badge)) errors.push("badge must not contain Preview/__VERSION__: " + badge);
       report.checks++;
       await waitReady(page);
