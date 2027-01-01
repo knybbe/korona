@@ -15,7 +15,7 @@
   --ngl-border: #c8daec;
   --ngl-border-strong: #9ab9d8;
   --ngl-text: #0f2137;
-  --ngl-text-muted: #4b6582;
+  --ngl-text-muted: #344b63;
   --ngl-accent: #0b6fb8;
   --ngl-accent-hover: #085a96;
   --ngl-accent-soft: #e0f0fc;
@@ -77,7 +77,7 @@
     --ngl-border: #26405f;
     --ngl-border-strong: #395c84;
     --ngl-text: #eef5fc;
-    --ngl-text-muted: #9ab3cc;
+    --ngl-text-muted: #bfd1e3;
     --ngl-accent: #38bdf8;
     --ngl-accent-hover: #7dd3fc;
     --ngl-accent-soft: rgba(56, 189, 248, 0.16);
@@ -108,7 +108,7 @@ html.dark .ngl-settings-dialog,
   --ngl-border: #26405f;
   --ngl-border-strong: #395c84;
   --ngl-text: #eef5fc;
-  --ngl-text-muted: #9ab3cc;
+  --ngl-text-muted: #bfd1e3;
   --ngl-accent: #38bdf8;
   --ngl-accent-hover: #7dd3fc;
   --ngl-accent-soft: rgba(56, 189, 248, 0.16);
@@ -435,6 +435,7 @@ html.light .ngl-settings-dialog,
 .ngl-section-hint {
   margin: 0;
   font-size: 12.5px;
+  font-weight: 500;
   line-height: 1.35;
   color: var(--ngl-text-muted);
 }
@@ -690,6 +691,7 @@ html.light .ngl-settings-dialog,
 
 .ngl-setting-desc {
   font-size: 12px;
+  font-weight: 500;
   color: var(--ngl-text-muted);
   margin: 0;
 }
@@ -840,6 +842,7 @@ html.light .ngl-settings-dialog,
   display: flex;
   justify-content: space-between;
   font-size: 11px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--ngl-text-muted);
 }
@@ -1010,6 +1013,41 @@ html.light .ngl-settings-dialog,
   outline: 2px solid var(--ngl-focus);
   outline-offset: 1px;
   border-color: var(--ngl-accent);
+}
+
+.k-ol-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.k-ol-paste {
+  position: relative;
+  min-width: 44px;
+  padding: 0;
+}
+
+.k-ol-paste::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: max(44px, 100%);
+  transform: translateY(-50%);
+}
+
+.k-ol-paste svg {
+  flex: none;
+}
+
+.k-ol-paste-hint {
+  margin: 0;
+}
+
+.k-ol-paste-hint[hidden] {
+  display: none;
 }
 
 .k-ol-wide {
